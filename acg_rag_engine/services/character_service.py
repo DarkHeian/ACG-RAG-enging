@@ -4,15 +4,22 @@ from typing import Any
 
 from acg_rag_engine.clients import BangumiClient
 from acg_rag_engine.schemas.bangumi import CharacterSummary, SourceMeta, tag_names
+from acg_rag_engine.storage import SQLiteStore
 
 
 class CharacterService:
-    def __init__(self, client: BangumiClient | None = None) -> None:
+    def __init__(self, client: BangumiClient | None = None, store: SQLiteStore | None = None) -> None:
         self.client = client or BangumiClient()
+        self.store = store or SQLiteStore()
 
     async def get_character(self, character_id: int) -> CharacterSummary:
+        cached = self.store.get_character(character_id)
+        if cached is not None:
+            return cached
         raw = await self.client.get_character(character_id)
-        return self._to_summary(raw)
+        character = self._to_summary(raw)
+        self.store.save_character(character)
+        return character
 
     @staticmethod
     def _to_summary(raw: dict[str, Any]) -> CharacterSummary:

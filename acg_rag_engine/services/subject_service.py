@@ -4,15 +4,22 @@ from typing import Any
 
 from acg_rag_engine.clients import BangumiClient
 from acg_rag_engine.schemas.bangumi import SearchResult, SourceMeta, SubjectSummary, tag_names
+from acg_rag_engine.storage import SQLiteStore
 
 
 class SubjectService:
-    def __init__(self, client: BangumiClient | None = None) -> None:
+    def __init__(self, client: BangumiClient | None = None, store: SQLiteStore | None = None) -> None:
         self.client = client or BangumiClient()
+        self.store = store or SQLiteStore()
 
     async def get_subject(self, subject_id: int) -> SubjectSummary:
+        cached = self.store.get_subject(subject_id)
+        if cached is not None:
+            return cached
         raw = await self.client.get_subject(subject_id)
-        return self._to_summary(raw)
+        subject = self._to_summary(raw)
+        self.store.save_subject(subject)
+        return subject
 
     async def search_subjects(
         self, keyword: str, type: int | None = None, limit: int = 10
@@ -21,7 +28,10 @@ class SubjectService:
         # The current endpoint returns a list; retain a tolerant branch for future API adapters.
         items: list[dict[str, Any]] = raw.get("data", []) if isinstance(raw, dict) else raw
         total = raw.get("total") if isinstance(raw, dict) else len(items)
-        return SearchResult(items=[self._to_summary(item) for item in items], total=total)
+        summaries = [self._to_summary(item) for item in items]
+        for summary in summaries:
+            self.store.save_subject(summary)
+        return SearchResult(items=summaries, total=total)
 
     @staticmethod
     def _to_summary(raw: dict[str, Any]) -> SubjectSummary:
