@@ -57,3 +57,7 @@ class QueryEngine:
             for item in result.items
         ]
         return EvidencePacket(request_id=request.request_id, status="ok", evidence=evidence, warnings=warnings)
+
+    async def aclose(self) -> None:
+        """Release clients when an embedded host unloads the adapter."""
+        await self.subject_service.client.aclose()

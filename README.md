@@ -111,6 +111,24 @@ QQbot 调度器只判断一条消息是否应交给 ACG 引擎；随后把原始
 
 当前 `POST /query` 在尚未配置规划器时，会安全降级为原始关键词的 Bangumi 条目搜索；因此更适合先传作品名。配置 MiMo/DeepSeek 后，后续版本会将完整自然语言转换为高层查询计划。
 
+## Python 嵌入式接入（不占端口）
+
+Python 宿主项目可以安装本项目为本地依赖后，直接使用嵌入式适配器。它在首次查询时才初始化引擎，不启动 FastAPI，也不占用端口：
+
+```python
+from acg_rag_engine.integrations import EmbeddedEngineAdapter
+
+acg = EmbeddedEngineAdapter()
+
+# 在 QQbot 判定为 ACG 查询时调用
+packet = await acg.query(user_message, caller_id="qqbot")
+
+# 在 QQbot 退出或插件重载时调用
+await acg.aclose()
+```
+
+宿主项目可用 `ACG_ENGINE_MODE=disabled|embedded|http` 管理接入模式；该开关由宿主项目读取，核心引擎不依赖 QQbot。
+
 ## 调用方限流
 
 查询接口会在引擎侧按 `X-Client-ID` 做内存滑动窗口限流，默认每分钟 30 次；QQbot 应使用稳定的调用方标识。未提供该 Header 的调用方共享 `anonymous` 配额。`/health` 不限流。
