@@ -18,12 +18,26 @@ class Settings:
     bangumi_base_url: str
     database_url: str
     log_level: str
+    mimo_base_url: str | None
+    mimo_api_key: str | None
+    mimo_model: str
+    deepseek_base_url: str | None
+    deepseek_api_key: str | None
+    deepseek_model: str
+    planner_max_retries: int
 
     def __init__(self) -> None:
         self.bangumi_access_token = os.getenv("BANGUMI_ACCESS_TOKEN") or None
         self.bangumi_base_url = os.getenv("BANGUMI_BASE_URL", "https://api.bgm.tv/v0").rstrip("/")
         self.database_url = os.getenv("DATABASE_URL", "sqlite:///./data/acg_rag_engine.db")
         self.log_level = os.getenv("LOG_LEVEL", "INFO").upper()
+        self.mimo_base_url = (os.getenv("MIMO_BASE_URL") or "").rstrip("/") or None
+        self.mimo_api_key = os.getenv("MIMO_API_KEY") or None
+        self.mimo_model = os.getenv("MIMO_MODEL", "mimo-v2.5")
+        self.deepseek_base_url = (os.getenv("DEEPSEEK_BASE_URL") or "").rstrip("/") or None
+        self.deepseek_api_key = os.getenv("DEEPSEEK_API_KEY") or None
+        self.deepseek_model = os.getenv("DEEPSEEK_MODEL", "deepseek-v4-flash")
+        self.planner_max_retries = max(0, int(os.getenv("PLANNER_MAX_RETRIES", "2")))
 
 
 @lru_cache
