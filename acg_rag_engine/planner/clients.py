@@ -18,6 +18,28 @@ class PlannerConfigurationError(RuntimeError):
     """Raised before any network call when a planner provider is not configured."""
 
 
+class PlannerRouter:
+    """Try MiMo first, then DeepSeek; only transient HTTP failures consume retries."""
+
+    def __init__(self, planners: list["OpenAICompatiblePlannerClient"], max_retries: int = 2) -> None:
+        self.planners = planners
+        self.max_retries = max_retries
+
+    async def create_plan(self, user_text: str, enabled_tools: list[str]) -> QueryPlan:
+        last_error: Exception | None = None
+        for planner in self.planners:
+            if not planner.is_configured:
+                continue
+            for _ in range(self.max_retries + 1):
+                try:
+                    return await planner.create_plan(user_text, enabled_tools)
+                except (httpx.TimeoutException, httpx.TransportError, httpx.HTTPStatusError) as error:
+                    last_error = error
+        if last_error:
+            raise last_error
+        raise PlannerConfigurationError("No query planner provider is configured.")
+
+
 class OpenAICompatiblePlannerClient:
     """A provider-neutral client that only converts text into a validated QueryPlan."""
 
@@ -38,7 +60,7 @@ class OpenAICompatiblePlannerClient:
     def is_configured(self) -> bool:
         return bool(self.base_url and self.api_key and self.model)
 
-    async def create_plan(self, user_text: str) -> QueryPlan:
+    async def create_plan(self, user_text: str, enabled_tools: list[str]) -> QueryPlan:
         """Request JSON only. No chat history or retrieved document is supplied."""
         if not self.is_configured:
             raise PlannerConfigurationError(f"Planner provider for {self.model} is not configured.")
@@ -54,7 +76,7 @@ class OpenAICompatiblePlannerClient:
                     "temperature": 0,
                     "response_format": {"type": "json_object"},
                     "messages": [
-                        {"role": "system", "content": PROMPT_PATH.read_text(encoding="utf-8")},
+                        {"role": "system", "content": self._build_prompt(enabled_tools)},
                         {"role": "user", "content": user_text},
                     ],
                 },
@@ -66,6 +88,10 @@ class OpenAICompatiblePlannerClient:
         finally:
             if owns_client:
                 await client.aclose()
+
+    @staticmethod
+    def _build_prompt(enabled_tools: list[str]) -> str:
+        return PROMPT_PATH.read_text(encoding="utf-8") + "\nEnabled tools for this request: " + ", ".join(enabled_tools)
 
 
 class MimoPlannerClient(OpenAICompatiblePlannerClient):

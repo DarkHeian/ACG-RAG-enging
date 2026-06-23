@@ -6,14 +6,10 @@ from pydantic import BaseModel, ConfigDict, Field
 
 
 PlannerTool = Literal[
+    "lookup_subject_dossier",
+    "lookup_character",
+    "lookup_person",
     "resolve_acg_name",
-    "search_subjects",
-    "get_subject",
-    "get_character",
-    "get_person",
-    "get_subject_characters",
-    "get_subject_persons",
-    "web_canonical_name_lookup",
 ]
 
 
@@ -32,4 +28,6 @@ class QueryPlan(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    actions: list[PlannerAction] = Field(min_length=1, max_length=3)
+    is_acg_query: bool
+    relevant_text: list[str] = Field(default_factory=list, max_length=3)
+    actions: list[PlannerAction] = Field(default_factory=list, max_length=3)

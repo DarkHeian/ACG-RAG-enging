@@ -1,22 +1,48 @@
 """Minimal end-to-end natural-language query engine returning evidence, never final prose."""
 
+from typing import Protocol
+
+from acg_rag_engine.config import get_settings
+from acg_rag_engine.planner import DeepSeekPlannerClient, MimoPlannerClient, PlannerRouter
+from acg_rag_engine.planner.clients import PlannerConfigurationError
 from acg_rag_engine.schemas import EvidenceItem, EvidencePacket, QueryRequest
 
 from .subject_service import SubjectService
 
 
+class QueryPlanner(Protocol):
+    async def create_plan(self, user_text: str, enabled_tools: list[str]): ...
+
+
 class QueryEngine:
     """Planner integration is optional; safe raw-keyword subject search is the current fallback."""
 
-    def __init__(self, subject_service: SubjectService | None = None) -> None:
+    def __init__(self, subject_service: SubjectService | None = None, planner: QueryPlanner | None = None) -> None:
         self.subject_service = subject_service or SubjectService()
+        settings = get_settings()
+        self.planner = planner or PlannerRouter(
+            [MimoPlannerClient(settings), DeepSeekPlannerClient(settings)], settings.planner_max_retries
+        )
 
     async def execute(self, request: QueryRequest) -> EvidencePacket:
-        # TODO: Ask the dynamic, stateless planner for high-level dossier actions when configured.
-        # Until then, the raw message is intentionally treated as an untrusted search keyword.
-        result = await self.subject_service.search_subjects(request.raw_query, limit=5)
+        warnings: list[str] = []
+        keyword = request.raw_query
+        try:
+            plan = await self.planner.create_plan(request.raw_query, ["lookup_subject_dossier"])
+            if not plan.is_acg_query:
+                return EvidencePacket(request_id=request.request_id, status="not_acg")
+            for action in plan.actions:
+                if action.tool == "lookup_subject_dossier":
+                    keyword = str(action.arguments.get("name") or action.arguments.get("query") or keyword)
+                    break
+        except PlannerConfigurationError:
+            warnings.append("planner_fallback")
+        except Exception:
+            warnings.append("planner_unavailable")
+
+        result = await self.subject_service.search_subjects(keyword, limit=5)
         if not result.items:
-            return EvidencePacket(request_id=request.request_id, status="not_found")
+            return EvidencePacket(request_id=request.request_id, status="not_found", warnings=warnings)
 
         evidence = [
             EvidenceItem(
@@ -30,4 +56,4 @@ class QueryEngine:
             )
             for item in result.items
         ]
-        return EvidencePacket(request_id=request.request_id, status="ok", evidence=evidence)
+        return EvidencePacket(request_id=request.request_id, status="ok", evidence=evidence, warnings=warnings)
