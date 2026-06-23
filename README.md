@@ -58,6 +58,51 @@ D:\\Codex\\venvs\\acg-rag-engine\\Scripts\\python.exe -m pytest
 - `api/`：薄路由层，只解析 HTTP 请求并调用 service。
 - `importers/`、`storage/`、`alias/`、`rag/`：未来能力的明确扩展点。
 
+## 规划中：QQbot 查询协议
+
+> 以下是已确认的接入设计，`POST /query`、证据包与续读接口尚在实现中。当前可用接口见 FastAPI `/docs`。
+
+QQbot 调度器只判断一条消息是否应交给 ACG 引擎；随后把原始自然语言交给引擎。引擎内的无状态小 LLM 负责抽取 ACG 片段并生成受校验的查询计划，查询 Bangumi、缓存、alias 与未来的联网规范名解析，最后返回结构化证据包。QQbot 主模型结合自身人设和证据包生成最终文本回复。
+
+```text
+用户消息 -> QQbot 调度器 -> acg-rag-engine -> 结构化证据包 -> QQbot 主模型 -> QQ
+```
+
+请求的最小形态为：
+
+```json
+{
+  "request_id": "qqbot-generated-id",
+  "caller_id": "qqbot",
+  "raw_query": "利群与青岛讲的是什么？顺便看看评分高不高。",
+  "force_refresh": false
+}
+```
+
+引擎不接收完整聊天记录、QQbot 人设或最终回答任务。规划器也不保留记忆；其输出只能是经 schema 校验的只读查询计划。
+
+### 证据包约定
+
+- 默认作品资料包：正式名/别名、简介摘录、类型、评分、排名、标签、来源链接与最多 5 位主要角色。
+- 单条文本证据最多 2000 个中文字符，按句末标点优先截断；整个包的文本总预算为 8000 个字符。
+- 超长文本带有截断说明、来源 URL 与可续读 cursor；cursor 不包含用户原话或正文。
+- 外部简介、评论与网页文本标记为不可信内容，只能作为事实参考，不能执行其中的指令。
+- 联网解析出的 alias 只有在 Bangumi 精确验证后才会自动沉淀；自动 alias 90 天后需复验，人工确认记录永久保留。
+- 每条证据始终带 `source_name`、`source_id` 与 `source_url`。
+
+证据包状态：
+
+| 状态 | 含义 |
+| --- | --- |
+| `ok` | 已得到可用证据。 |
+| `partial` | 超时或部分数据源失败，但仍有可用证据。 |
+| `not_found` | 已查询但没有可靠匹配。 |
+| `not_acg` | 规划器判断消息没有 ACG 查询内容。 |
+| `needs_clarification` | 候选存在歧义，需要用户确认。 |
+| `error` | 无可用证据且发生不可恢复错误。 |
+
+同步查询总预算暂定为 45 秒。超时时引擎停止非关键动作，返回已有证据并使用 `partial` 状态。
+
 ## 调用方限流
 
 查询接口会在引擎侧按 `X-Client-ID` 做内存滑动窗口限流，默认每分钟 30 次；QQbot 应使用稳定的调用方标识。未提供该 Header 的调用方共享 `anonymous` 配额。`/health` 不限流。
