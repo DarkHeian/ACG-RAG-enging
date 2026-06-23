@@ -25,6 +25,8 @@ class Settings:
     deepseek_api_key: str | None
     deepseek_model: str
     planner_max_retries: int
+    mimo_web_max_keyword: int
+    mimo_web_result_limit: int
     query_rate_limit_per_minute: int
 
     def __init__(self) -> None:
@@ -39,6 +41,8 @@ class Settings:
         self.deepseek_api_key = os.getenv("DEEPSEEK_API_KEY") or None
         self.deepseek_model = os.getenv("DEEPSEEK_MODEL", "deepseek-v4-flash")
         self.planner_max_retries = max(0, int(os.getenv("PLANNER_MAX_RETRIES", "2")))
+        self.mimo_web_max_keyword = max(1, int(os.getenv("MIMO_WEB_MAX_KEYWORD", "4")))
+        self.mimo_web_result_limit = max(1, int(os.getenv("MIMO_WEB_RESULT_LIMIT", "3")))
         self.query_rate_limit_per_minute = max(1, int(os.getenv("QUERY_RATE_LIMIT_PER_MINUTE", "30")))
 
 
