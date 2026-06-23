@@ -31,6 +31,8 @@ class Settings:
     environment: str
     acg_engine_api_key: str | None
     acg_token_signing_secret: str | None
+    debug_trace_enabled: bool
+    debug_trace_path: str
 
     def __init__(self) -> None:
         self.bangumi_access_token = os.getenv("BANGUMI_ACCESS_TOKEN") or None
@@ -50,6 +52,8 @@ class Settings:
         self.environment = os.getenv("ENVIRONMENT", "development").lower()
         self.acg_engine_api_key = os.getenv("ACG_ENGINE_API_KEY") or None
         self.acg_token_signing_secret = os.getenv("ACG_TOKEN_SIGNING_SECRET") or None
+        self.debug_trace_enabled = os.getenv("DEBUG_TRACE_ENABLED", "false").lower() in {"1", "true", "yes", "on"}
+        self.debug_trace_path = os.getenv("DEBUG_TRACE_PATH", r"D:\Codex\outputs\acg-rag-engine\debug_traces.jsonl")
 
     @property
     def engine_auth_required(self) -> bool:
