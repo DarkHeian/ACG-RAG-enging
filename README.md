@@ -60,7 +60,7 @@ D:\\Codex\\venvs\\acg-rag-engine\\Scripts\\python.exe -m pytest
 
 ## 规划中：QQbot 查询协议
 
-> 以下是已确认的接入设计，`POST /query`、证据包与续读接口尚在实现中。当前可用接口见 FastAPI `/docs`。
+> `POST /query` 与基础证据包现已可用；小 LLM 规划、联网规范名解析、续读 cursor 与 alias 自动沉淀仍在实现中。当前接口细节见 FastAPI `/docs`。
 
 QQbot 调度器只判断一条消息是否应交给 ACG 引擎；随后把原始自然语言交给引擎。引擎内的无状态小 LLM 负责抽取 ACG 片段并生成受校验的查询计划，查询 Bangumi、缓存、alias 与未来的联网规范名解析，最后返回结构化证据包。QQbot 主模型结合自身人设和证据包生成最终文本回复。
 
@@ -108,6 +108,8 @@ QQbot 调度器只判断一条消息是否应交给 ACG 引擎；随后把原始
 | `error` | 无可用证据且发生不可恢复错误。 |
 
 同步查询总预算暂定为 45 秒。超时时引擎停止非关键动作，返回已有证据并使用 `partial` 状态。
+
+当前 `POST /query` 在尚未配置规划器时，会安全降级为原始关键词的 Bangumi 条目搜索；因此更适合先传作品名。配置 MiMo/DeepSeek 后，后续版本会将完整自然语言转换为高层查询计划。
 
 ## 调用方限流
 

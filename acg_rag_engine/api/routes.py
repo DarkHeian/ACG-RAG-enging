@@ -6,14 +6,17 @@ import httpx
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
 
 from acg_rag_engine.config import get_settings
-from acg_rag_engine.core import RateLimitExceeded, SlidingWindowRateLimiter
-from acg_rag_engine.services import CharacterService, SubjectService
+from acg_rag_engine.core import RateLimitExceeded, RequestDeduplicator, SlidingWindowRateLimiter
+from acg_rag_engine.schemas import EvidencePacket, QueryRequest
+from acg_rag_engine.services import CharacterService, QueryEngine, SubjectService
 
 
 router = APIRouter()
 _subject_service = SubjectService()
 _character_service = CharacterService()
+_query_engine = QueryEngine(subject_service=_subject_service)
 _rate_limiter = SlidingWindowRateLimiter(limit=get_settings().query_rate_limit_per_minute)
+_request_deduplicator = RequestDeduplicator()
 
 
 def _translate_error(error: Exception) -> HTTPException:
@@ -40,9 +43,25 @@ async def enforce_rate_limit(
         ) from error
 
 
+def enforce_engine_auth(
+    engine_key: Annotated[str | None, Header(alias="X-ACG-Engine-Key")] = None,
+) -> None:
+    settings = get_settings()
+    if settings.engine_auth_required and engine_key != settings.acg_engine_api_key:
+        raise HTTPException(status_code=401, detail="Invalid engine API key.")
+
+
 @router.get("/health")
 async def health() -> dict[str, str]:
     return {"status": "ok"}
+
+
+@router.post("/query", response_model=EvidencePacket, dependencies=[Depends(enforce_rate_limit), Depends(enforce_engine_auth)])
+async def query(request: QueryRequest) -> EvidencePacket:
+    try:
+        return await _request_deduplicator.run(request.request_id, lambda: _query_engine.execute(request))
+    except Exception as error:
+        raise _translate_error(error) from error
 
 
 @router.get("/subjects/{subject_id}", dependencies=[Depends(enforce_rate_limit)])

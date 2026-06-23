@@ -28,6 +28,9 @@ class Settings:
     mimo_web_max_keyword: int
     mimo_web_result_limit: int
     query_rate_limit_per_minute: int
+    environment: str
+    acg_engine_api_key: str | None
+    acg_token_signing_secret: str | None
 
     def __init__(self) -> None:
         self.bangumi_access_token = os.getenv("BANGUMI_ACCESS_TOKEN") or None
@@ -44,6 +47,13 @@ class Settings:
         self.mimo_web_max_keyword = max(1, int(os.getenv("MIMO_WEB_MAX_KEYWORD", "4")))
         self.mimo_web_result_limit = max(1, int(os.getenv("MIMO_WEB_RESULT_LIMIT", "3")))
         self.query_rate_limit_per_minute = max(1, int(os.getenv("QUERY_RATE_LIMIT_PER_MINUTE", "30")))
+        self.environment = os.getenv("ENVIRONMENT", "development").lower()
+        self.acg_engine_api_key = os.getenv("ACG_ENGINE_API_KEY") or None
+        self.acg_token_signing_secret = os.getenv("ACG_TOKEN_SIGNING_SECRET") or None
+
+    @property
+    def engine_auth_required(self) -> bool:
+        return self.environment not in {"development", "dev", "test"}
 
 
 @lru_cache
