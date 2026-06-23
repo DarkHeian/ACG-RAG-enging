@@ -1,14 +1,19 @@
 """Thin HTTP routes. Keep platform-specific behavior out of services and clients."""
 
-import httpx
-from fastapi import APIRouter, HTTPException, Query
+from typing import Annotated
 
+import httpx
+from fastapi import APIRouter, Depends, Header, HTTPException, Query
+
+from acg_rag_engine.config import get_settings
+from acg_rag_engine.core import RateLimitExceeded, SlidingWindowRateLimiter
 from acg_rag_engine.services import CharacterService, SubjectService
 
 
 router = APIRouter()
 _subject_service = SubjectService()
 _character_service = CharacterService()
+_rate_limiter = SlidingWindowRateLimiter(limit=get_settings().query_rate_limit_per_minute)
 
 
 def _translate_error(error: Exception) -> HTTPException:
@@ -21,12 +26,26 @@ def _translate_error(error: Exception) -> HTTPException:
     return HTTPException(status_code=500, detail="Unexpected server error")
 
 
+async def enforce_rate_limit(
+    client_id: Annotated[str | None, Header(alias="X-Client-ID")] = None,
+) -> None:
+    """Callers should send a stable ID; anonymous callers safely share one bucket."""
+    try:
+        await _rate_limiter.check(client_id or "anonymous")
+    except RateLimitExceeded as error:
+        raise HTTPException(
+            status_code=429,
+            detail="Query rate limit exceeded.",
+            headers={"Retry-After": str(error.retry_after_seconds)},
+        ) from error
+
+
 @router.get("/health")
 async def health() -> dict[str, str]:
     return {"status": "ok"}
 
 
-@router.get("/subjects/{subject_id}")
+@router.get("/subjects/{subject_id}", dependencies=[Depends(enforce_rate_limit)])
 async def get_subject(subject_id: int):
     try:
         return await _subject_service.get_subject(subject_id)
@@ -34,7 +53,7 @@ async def get_subject(subject_id: int):
         raise _translate_error(error) from error
 
 
-@router.get("/search/subjects")
+@router.get("/search/subjects", dependencies=[Depends(enforce_rate_limit)])
 async def search_subjects(
     q: str = Query(min_length=1, description="Bangumi subject keyword"),
     type: int | None = Query(default=None, description="Optional Bangumi subject type"),
@@ -46,7 +65,7 @@ async def search_subjects(
         raise _translate_error(error) from error
 
 
-@router.get("/characters/{character_id}")
+@router.get("/characters/{character_id}", dependencies=[Depends(enforce_rate_limit)])
 async def get_character(character_id: int):
     try:
         return await _character_service.get_character(character_id)

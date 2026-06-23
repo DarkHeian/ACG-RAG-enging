@@ -25,6 +25,7 @@ class Settings:
     deepseek_api_key: str | None
     deepseek_model: str
     planner_max_retries: int
+    query_rate_limit_per_minute: int
 
     def __init__(self) -> None:
         self.bangumi_access_token = os.getenv("BANGUMI_ACCESS_TOKEN") or None
@@ -38,6 +39,7 @@ class Settings:
         self.deepseek_api_key = os.getenv("DEEPSEEK_API_KEY") or None
         self.deepseek_model = os.getenv("DEEPSEEK_MODEL", "deepseek-v4-flash")
         self.planner_max_retries = max(0, int(os.getenv("PLANNER_MAX_RETRIES", "2")))
+        self.query_rate_limit_per_minute = max(1, int(os.getenv("QUERY_RATE_LIMIT_PER_MINUTE", "30")))
 
 
 @lru_cache

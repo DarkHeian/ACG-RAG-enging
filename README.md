@@ -57,3 +57,9 @@ D:\\Codex\\venvs\\acg-rag-engine\\Scripts\\python.exe -m pytest
 - `services/`：组合客户端和数据模型的业务入口。
 - `api/`：薄路由层，只解析 HTTP 请求并调用 service。
 - `importers/`、`storage/`、`alias/`、`rag/`：未来能力的明确扩展点。
+
+## 调用方限流
+
+查询接口会在引擎侧按 `X-Client-ID` 做内存滑动窗口限流，默认每分钟 30 次；QQbot 应使用稳定的调用方标识。未提供该 Header 的调用方共享 `anonymous` 配额。`/health` 不限流。
+
+这是单进程保护措施。未来部署多个实例时，应替换为 Redis 等共享限流后端。
