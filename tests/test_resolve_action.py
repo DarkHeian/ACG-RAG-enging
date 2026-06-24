@@ -1,5 +1,6 @@
 import asyncio
 
+from acg_rag_engine.clients.mimo_web_search import MimoWebResolution
 from acg_rag_engine.planner import PlannerAction, QueryPlan
 from acg_rag_engine.schemas import QueryRequest, SearchResult, SourceMeta, SubjectSummary
 from acg_rag_engine.services import QueryEngine
@@ -14,31 +15,93 @@ class ResolvePlanner:
         )
 
 
+class ResolvePlannerWithTags:
+    async def create_plan(self, user_text: str, enabled_tools: list[str]) -> QueryPlan:
+        return QueryPlan(
+            is_acg_query=True,
+            actions=[
+                PlannerAction(
+                    tool="resolve_acg_name",
+                    arguments={"name": "利群与青岛", "context_tags": ["番剧"]},
+                )
+            ],
+        )
+
+
 class SubjectServiceSpy:
+    def __init__(self, expected_keyword: str = "恋人不行") -> None:
+        self.expected_keyword = expected_keyword
+
     async def search_subjects(self, keyword: str, limit: int = 10) -> SearchResult:
-        assert keyword == "恋人不行"
+        assert keyword == self.expected_keyword, f"Expected {self.expected_keyword}, got {keyword}"
         return SearchResult(
             items=[SubjectSummary(id=1, name="resolved", source=SourceMeta(source_id=1))]
         )
 
 
 class FakeWebResolver:
-    async def resolve_name(self, raw_query: str):
-        return type("Resolution", (), {"canonical_name": "恋人不行", "__dict__": {"canonical_name": "恋人不行"}})()
+    def __init__(self, canonical_name: str | None = "恋人不行") -> None:
+        self._canonical_name = canonical_name
 
-
-def test_resolve_action_uses_name_emitted_by_planner() -> None:
-    async def run() -> None:
-        engine = QueryEngine(subject_service=SubjectServiceSpy(), planner=ResolvePlanner(), web_resolver=FakeWebResolver())  # type: ignore[arg-type]
-        packet = await engine.execute(
-            QueryRequest(request_id="resolve-action", raw_query="你看过 恋人不行 这个番嘛")
+    async def resolve_name(self, raw_query: str, original_name: str = "") -> MimoWebResolution:
+        return MimoWebResolution(
+            original_name=original_name,
+            canonical_name=self._canonical_name,
+            candidates=[self._canonical_name] if self._canonical_name else [],
         )
-        assert packet.status == "ok"
+
+
+def test_resolve_action_success() -> None:
+    """resolve_acg_name with successful web resolution and Bangumi verification."""
+    async def run() -> None:
+        engine = QueryEngine(
+            subject_service=SubjectServiceSpy("恋人不行"),
+            planner=ResolvePlanner(),
+            web_resolver=FakeWebResolver("恋人不行"),
+        )  # type: ignore[arg-type]
+        packet = await engine.execute(
+            QueryRequest(request_id="resolve-ok", raw_query="你看过 恋人不行 这个番嘛")
+        )
+        assert packet.status == "ok", f"Expected ok, got {packet.status}"
 
     asyncio.run(run())
 
 
-def test_lookup_action_accepts_title_emitted_by_planner() -> None:
+def test_resolve_action_not_found() -> None:
+    """resolve_acg_name returns not_found when web search yields no candidates."""
+    async def run() -> None:
+        engine = QueryEngine(
+            subject_service=SubjectServiceSpy("unused"),
+            planner=ResolvePlanner(),
+            web_resolver=FakeWebResolver(None),  # No canonical name
+        )  # type: ignore[arg-type]
+        packet = await engine.execute(
+            QueryRequest(request_id="resolve-nf", raw_query="你看过 不存在番 这个番嘛")
+        )
+        assert packet.status == "not_found", f"Expected not_found, got {packet.status}"
+        assert "name_resolution_failed" in packet.warnings
+
+    asyncio.run(run())
+
+
+def test_resolve_action_with_context_tags() -> None:
+    """resolve_acg_name extracts context_tags from planner arguments."""
+    async def run() -> None:
+        engine = QueryEngine(
+            subject_service=SubjectServiceSpy("上伊那牡丹"),
+            planner=ResolvePlannerWithTags(),
+            web_resolver=FakeWebResolver("上伊那牡丹"),
+        )  # type: ignore[arg-type]
+        packet = await engine.execute(
+            QueryRequest(request_id="resolve-tags", raw_query="你看过 利群与青岛 这个番嘛")
+        )
+        assert packet.status == "ok", f"Expected ok, got {packet.status}"
+
+    asyncio.run(run())
+
+
+def test_lookup_action_accepts_title_fallback() -> None:
+    """lookup_subject_dossier still accepts title field as fallback."""
     class TitlePlanner:
         async def create_plan(self, user_text: str, enabled_tools: list[str]) -> QueryPlan:
             return QueryPlan(
@@ -48,11 +111,16 @@ def test_lookup_action_accepts_title_emitted_by_planner() -> None:
 
     class TitleSubjectService(SubjectServiceSpy):
         async def search_subjects(self, keyword: str, limit: int = 10) -> SearchResult:
-            assert keyword == "利群与青岛"
-            return await super().search_subjects("恋人不行", limit)
+            assert keyword == "利群与青岛", f"Expected 利群与青岛, got {keyword}"
+            return SearchResult(
+                items=[SubjectSummary(id=1, name="resolved", source=SourceMeta(source_id=1))]
+            )
 
     async def run() -> None:
-        engine = QueryEngine(subject_service=TitleSubjectService(), planner=TitlePlanner())  # type: ignore[arg-type]
+        engine = QueryEngine(
+            subject_service=TitleSubjectService("利群与青岛"),
+            planner=TitlePlanner(),
+        )  # type: ignore[arg-type]
         packet = await engine.execute(
             QueryRequest(request_id="title-action", raw_query="你看过 利群与青岛 这个番嘛")
         )

@@ -18,7 +18,7 @@ class QueryPlanner(Protocol):
 
 
 class WebNameResolver(Protocol):
-    async def resolve_name(self, raw_query: str) -> MimoWebResolution: ...
+    async def resolve_name(self, raw_query: str, original_name: str) -> MimoWebResolution: ...
 
 
 class QueryEngine:
@@ -47,6 +47,7 @@ class QueryEngine:
         keyword = request.raw_query
         character_work: str | None = None
         selected_tool = "lookup_subject_dossier"
+        resolution_sources: list[dict] = []
         try:
             plan = await self.planner.create_plan(
                 request.raw_query,
@@ -58,41 +59,52 @@ class QueryEngine:
                 self.tracer.record(request.request_id, "response_sent", packet)
                 return packet
             for action in plan.actions:
-                if action.tool in {"lookup_subject_dossier", "lookup_character", "resolve_acg_name"}:
-                    selected_tool = "lookup_subject_dossier" if action.tool == "resolve_acg_name" else action.tool
-                    extracted_name = (
-                        action.arguments.get("name")
-                        or action.arguments.get("query")
-                        or action.arguments.get("title")
-                    )
-                    if isinstance(extracted_name, str) and extracted_name.strip():
-                        keyword = extracted_name.strip()
-                    else:
-                        warnings.append("planner_missing_entity_name")
-                    if selected_tool == "lookup_character":
-                        work = action.arguments.get("work")
-                        character_work = str(work) if work else None
-                    if action.tool == "resolve_acg_name":
-                        context = (
-                            action.arguments.get("context")
-                            or action.arguments.get("context_tags")
-                            or action.arguments.get("context_tag")
-                            or []
-                        )
-                        context_tags = context if isinstance(context, list) else [context]
-                        media_context = "、".join(str(tag) for tag in context_tags if tag) or "ACG作品"
-                        web_query = f"{keyword} 指的是哪部{media_context}？请联网查证正式名称并给出候选。"
-                        resolution = await self.web_resolver.resolve_name(web_query)
-                        self.tracer.record(
-                            request.request_id,
-                            "mimo_web_search",
-                            {"query": web_query, "resolution": resolution.__dict__},
-                        )
-                        if resolution.canonical_name:
-                            keyword = resolution.canonical_name
-                        else:
-                            warnings.append("mimo_web_search_no_canonical_name")
+                if action.tool not in {"lookup_subject_dossier", "lookup_character", "resolve_acg_name"}:
+                    continue
+                extracted_name = (
+                    action.arguments.get("name")
+                    or action.arguments.get("query")
+                    or action.arguments.get("title")
+                )
+                if isinstance(extracted_name, str) and extracted_name.strip():
+                    keyword = extracted_name.strip()
+                else:
+                    warnings.append("planner_missing_entity_name")
+
+                if action.tool == "lookup_character":
+                    selected_tool = "lookup_character"
+                    work = action.arguments.get("work")
+                    character_work = str(work) if work else None
                     break
+
+                if action.tool == "resolve_acg_name":
+                    context = (
+                        action.arguments.get("context_tags")
+                        or action.arguments.get("context")
+                        or action.arguments.get("context_tag")
+                        or []
+                    )
+                    context_tags = context if isinstance(context, list) else [context]
+                    canonical, sources = await self._resolve_acg_name(
+                        request.request_id, keyword, context_tags
+                    )
+                    resolution_sources = sources
+                    if canonical:
+                        keyword = canonical
+                        selected_tool = "lookup_subject_dossier"
+                    else:
+                        packet = EvidencePacket(
+                            request_id=request.request_id,
+                            status="not_found",
+                            warnings=warnings + ["name_resolution_failed"],
+                        )
+                        self.tracer.record(request.request_id, "response_sent", packet)
+                        return packet
+                    break
+
+                # lookup_subject_dossier
+                selected_tool = "lookup_subject_dossier"
+                break
         except PlannerConfigurationError:
             warnings.append("planner_fallback")
             self.tracer.record(request.request_id, "planner_fallback", {"reason": "planner_not_configured"})
@@ -133,9 +145,88 @@ class QueryEngine:
             )
             for item in result.items
         ]
+        if resolution_sources:
+            evidence.append(
+                EvidenceItem(
+                    kind="resolution_sources",
+                    title="联网解析来源",
+                    facts={"sources": resolution_sources},
+                    untrusted_content=True,
+                )
+            )
         packet = EvidencePacket(request_id=request.request_id, status="ok", evidence=evidence, warnings=warnings)
         self.tracer.record(request.request_id, "response_sent", packet)
         return packet
+
+    async def _resolve_acg_name(
+        self,
+        request_id: str,
+        extracted_name: str,
+        context_tags: list[str],
+    ) -> tuple[str | None, list[dict]]:
+        """Force MiMo web search + Bangumi verification to resolve an ambiguous ACG name.
+
+        Returns (canonical_name, sources). canonical_name is None if resolution failed.
+        """
+        media_context = "、".join(str(tag) for tag in context_tags if tag) or "ACG作品"
+        web_query = f"{extracted_name} 指的是哪部{media_context}？请联网查证正式名称并给出候选。"
+
+        self.tracer.record(
+            request_id,
+            "web_search_request",
+            {"query": web_query, "original_name": extracted_name, "context_tags": context_tags},
+        )
+        resolution = await self.web_resolver.resolve_name(web_query, original_name=extracted_name)
+        sources = [
+            {"title": s.title, "url": s.url}
+            for s in resolution.sources
+            if s.title or s.url
+        ]
+        self.tracer.record(
+            request_id,
+            "web_search_result",
+            {
+                "original_name": resolution.original_name,
+                "canonical_name": resolution.canonical_name,
+                "candidates": resolution.candidates,
+                "sources": sources,
+            },
+        )
+
+        candidates_to_verify: list[str] = []
+        if resolution.canonical_name:
+            candidates_to_verify.append(resolution.canonical_name)
+        for c in resolution.candidates:
+            if c not in candidates_to_verify:
+                candidates_to_verify.append(c)
+
+        if not candidates_to_verify:
+            self.tracer.record(request_id, "name_resolution_failed", {"reason": "no_candidates"})
+            return None, sources
+
+        for candidate in candidates_to_verify[:4]:
+            result = await self.subject_service.search_subjects(candidate, limit=3)
+            self.tracer.record(
+                request_id,
+                "bangumi_verification",
+                {
+                    "candidate": candidate,
+                    "bangumi_matches": [
+                        {"id": item.id, "name": item.name, "name_cn": item.name_cn}
+                        for item in (result.items or [])[:3]
+                    ],
+                },
+            )
+            if result.items:
+                self.tracer.record(
+                    request_id,
+                    "name_resolution_verified",
+                    {"original_name": extracted_name, "canonical_name": candidate},
+                )
+                return candidate, sources
+
+        self.tracer.record(request_id, "name_resolution_failed", {"reason": "no_bangumi_match"})
+        return None, sources
 
     async def _execute_character_lookup(
         self,
