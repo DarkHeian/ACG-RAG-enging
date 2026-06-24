@@ -7,7 +7,7 @@ from acg_rag_engine.clients.mimo_web_search import MimoWebResolution, MimoWebSea
 from acg_rag_engine.core import DebugTracer
 from acg_rag_engine.planner import DeepSeekPlannerClient, MimoPlannerClient, PlannerRouter
 from acg_rag_engine.planner.clients import PlannerConfigurationError
-from acg_rag_engine.schemas import EvidenceItem, EvidencePacket, QueryRequest
+from acg_rag_engine.schemas import EvidenceItem, EvidencePacket, QueryRequest, SourceMeta
 
 from .character_service import CharacterService
 from .subject_service import SubjectService
@@ -182,11 +182,16 @@ class QueryEngine:
                         title="联网解析来源",
                         facts={"sources": resolution_sources},
                         untrusted_content=True,
+                        source=SourceMeta(source="web_search"),
                     )
                 )
             packet = EvidencePacket(request_id=request.request_id, status="ok", evidence=evidence, warnings=warnings)
-        except Exception:
-            self.tracer.record(request.request_id, "evidence_build_error", {"reason": "failed_to_build_evidence"})
+        except Exception as exc:
+            self.tracer.record(
+                request.request_id,
+                "evidence_build_error",
+                {"reason": "failed_to_build_evidence", "error": f"{type(exc).__name__}: {exc}"},
+            )
             packet = EvidencePacket(
                 request_id=request.request_id,
                 status="error",
