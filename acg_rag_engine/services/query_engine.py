@@ -115,9 +115,31 @@ class QueryEngine:
         except PlannerConfigurationError:
             warnings.append("planner_fallback")
             self.tracer.record(request.request_id, "planner_fallback", {"reason": "planner_not_configured"})
-        except Exception:
+        except Exception as exc:
             warnings.append("planner_unavailable")
-            self.tracer.record(request.request_id, "planner_error", {"reason": "planner_unavailable"})
+            self.tracer.record(
+                request.request_id,
+                "planner_error",
+                {"reason": "planner_unavailable", "error": f"{type(exc).__name__}: {exc}"},
+            )
+            # Planner failed; if raw_query looks like ACG, try resolution without planner
+            if self._looks_like_acg(request.raw_query):
+                self.tracer.record(request.request_id, "planner_fallback", {"reason": "planner_error_resolve_fallback"})
+                canonical, sources = await self._resolve_acg_name(
+                    request.request_id, request.raw_query, []
+                )
+                if canonical:
+                    keyword = canonical
+                    selected_tool = "lookup_subject_dossier"
+                    resolution_sources = sources
+                else:
+                    packet = EvidencePacket(
+                        request_id=request.request_id,
+                        status="not_found",
+                        warnings=warnings + ["planner_unavailable", "name_resolution_failed"],
+                    )
+                    self.tracer.record(request.request_id, "response_sent", packet)
+                    return packet
 
         if selected_tool == "lookup_character":
             return await self._execute_character_lookup(request, keyword, character_work, warnings)
