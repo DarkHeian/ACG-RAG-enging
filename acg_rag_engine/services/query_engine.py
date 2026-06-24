@@ -151,39 +151,47 @@ class QueryEngine:
             self.tracer.record(request.request_id, "response_sent", packet)
             return packet
 
-        if any(item.image is None for item in result.items):
-            warnings.append("image_unavailable")
-        evidence = [
-            EvidenceItem(
-                kind="subject_candidate",
-                title=item.name_cn or item.name,
-                facts={
-                    "id": item.id,
-                    "name": item.name,
-                    "name_cn": item.name_cn,
-                    "type": item.type,
-                    "score": item.score,
-                    "rank": item.rank,
-                    "tags": item.tags,
-                    "image_url": item.image.url if item.image else None,
-                },
-                content_excerpt=item.summary[:2000] if item.summary else None,
-                is_truncated=bool(item.summary and len(item.summary) > 2000),
-                untrusted_content=True,
-                source=item.source,
-            )
-            for item in result.items
-        ]
-        if resolution_sources:
-            evidence.append(
+        try:
+            if any(item.image is None for item in result.items):
+                warnings.append("image_unavailable")
+            evidence = [
                 EvidenceItem(
-                    kind="resolution_sources",
-                    title="联网解析来源",
-                    facts={"sources": resolution_sources},
+                    kind="subject_candidate",
+                    title=item.name_cn or item.name,
+                    facts={
+                        "id": item.id,
+                        "name": item.name,
+                        "name_cn": item.name_cn,
+                        "type": item.type,
+                        "score": item.score,
+                        "rank": item.rank,
+                        "tags": item.tags,
+                        "image_url": item.image.url if item.image else None,
+                    },
+                    content_excerpt=item.summary[:2000] if item.summary else None,
+                    is_truncated=bool(item.summary and len(item.summary) > 2000),
                     untrusted_content=True,
+                    source=item.source,
                 )
+                for item in result.items
+            ]
+            if resolution_sources:
+                evidence.append(
+                    EvidenceItem(
+                        kind="resolution_sources",
+                        title="联网解析来源",
+                        facts={"sources": resolution_sources},
+                        untrusted_content=True,
+                    )
+                )
+            packet = EvidencePacket(request_id=request.request_id, status="ok", evidence=evidence, warnings=warnings)
+        except Exception:
+            self.tracer.record(request.request_id, "evidence_build_error", {"reason": "failed_to_build_evidence"})
+            packet = EvidencePacket(
+                request_id=request.request_id,
+                status="error",
+                warnings=warnings + ["evidence_build_failed"],
             )
-        packet = EvidencePacket(request_id=request.request_id, status="ok", evidence=evidence, warnings=warnings)
         self.tracer.record(request.request_id, "response_sent", packet)
         return packet
 
