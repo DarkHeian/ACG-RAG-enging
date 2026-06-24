@@ -7,6 +7,7 @@
 - 通过 `.env` 安全读取 Bangumi Access Token。
 - 查询条目、搜索条目、查询角色的基础服务分层。
 - 使用 SQLite 缓存已查询/搜索到的条目和角色；同一 ID 的后续查询优先命中本地缓存。
+- 将 Bangumi 的封面、角色图下载到项目内 `data/images/`，通过私有 `/images/{asset_id}` 路径返回。
 - 为人物、条目角色/制作人员查询保留客户端方法。
 - 预留无状态查询规划器：MiMo `mimo-v2.5` 主规划器与 DeepSeek `deepseek-v4-flash` 备用规划器，均通过 OpenAI-compatible API 仅生成查询计划。
 - 预留 SQLite、本地别名、全文检索、RAG 与多平台接入的边界。
@@ -38,6 +39,21 @@ D:\\Codex\\venvs\\acg-rag-engine\\Scripts\\uvicorn.exe acg_rag_engine.main:app -
 ```
 
 访问 `http://127.0.0.1:8000/docs` 查看接口文档，或访问 `/health` 检查服务。
+
+## 私有图片缓存
+
+条目与角色的 Bangumi 图片会下载到项目相对路径 `./data/images/`；角色没有可用 Bangumi 图片时，
+会查询萌娘百科条目首图作为兜底。`image.url` 和证据包中的 `image_url` 都是本服务的
+`/images/{asset_id}` 路径，而非上游外链。每次访问会刷新最后访问时间；服务启动后每 24 小时
+清理一次超过 24 小时未访问的图片。
+
+可在 `.env` 中调整以下项目内缓存设置：
+
+`IMAGE_CACHE_DIR=./data/images`
+
+`IMAGE_CACHE_TTL_HOURS=24`
+
+`IMAGE_CLEANUP_INTERVAL_HOURS=24`
 
 ## 搜索示例
 

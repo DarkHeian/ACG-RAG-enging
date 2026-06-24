@@ -16,6 +16,7 @@ class Settings:
 
     bangumi_access_token: str | None
     bangumi_base_url: str
+    moegirl_api_url: str
     database_url: str
     log_level: str
     mimo_base_url: str | None
@@ -33,10 +34,14 @@ class Settings:
     acg_token_signing_secret: str | None
     debug_trace_enabled: bool
     debug_trace_path: str
+    image_cache_dir: str
+    image_cache_ttl_hours: int
+    image_cleanup_interval_hours: int
 
     def __init__(self) -> None:
         self.bangumi_access_token = os.getenv("BANGUMI_ACCESS_TOKEN") or None
         self.bangumi_base_url = os.getenv("BANGUMI_BASE_URL", "https://api.bgm.tv/v0").rstrip("/")
+        self.moegirl_api_url = os.getenv("MOEGIRL_API_URL", "https://zh.moegirl.org.cn/api.php")
         self.database_url = os.getenv("DATABASE_URL", "sqlite:///./data/acg_rag_engine.db")
         self.log_level = os.getenv("LOG_LEVEL", "INFO").upper()
         self.mimo_base_url = (os.getenv("MIMO_BASE_URL") or "").rstrip("/") or None
@@ -54,6 +59,10 @@ class Settings:
         self.acg_token_signing_secret = os.getenv("ACG_TOKEN_SIGNING_SECRET") or None
         self.debug_trace_enabled = os.getenv("DEBUG_TRACE_ENABLED", "false").lower() in {"1", "true", "yes", "on"}
         self.debug_trace_path = os.getenv("DEBUG_TRACE_PATH", r"D:\Codex\outputs\acg-rag-engine\debug_traces.jsonl")
+        # Image cache locations are intentionally constrained to this project.
+        self.image_cache_dir = os.getenv("IMAGE_CACHE_DIR", "./data/images")
+        self.image_cache_ttl_hours = max(1, int(os.getenv("IMAGE_CACHE_TTL_HOURS", "24")))
+        self.image_cleanup_interval_hours = max(1, int(os.getenv("IMAGE_CLEANUP_INTERVAL_HOURS", "24")))
 
     @property
     def engine_auth_required(self) -> bool:

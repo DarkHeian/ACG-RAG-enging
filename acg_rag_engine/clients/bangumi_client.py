@@ -46,6 +46,10 @@ class BangumiClient:
     async def get_character(self, character_id: int) -> dict[str, Any]:
         return await self._request("GET", f"/characters/{character_id}")
 
+    async def search_characters(self, keyword: str, limit: int = 10) -> list[dict[str, Any]]:
+        """Search Bangumi characters by name or a name-plus-work query."""
+        return await self._request("POST", "/search/characters", json={"keyword": keyword, "limit": limit})
+
     async def get_person(self, person_id: int) -> dict[str, Any]:
         return await self._request("GET", f"/persons/{person_id}")
 

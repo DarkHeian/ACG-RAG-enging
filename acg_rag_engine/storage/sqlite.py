@@ -6,7 +6,7 @@ import sqlite3
 from typing import Any
 
 from acg_rag_engine.config import get_settings
-from acg_rag_engine.schemas.bangumi import CharacterSummary, SourceMeta, SubjectSummary
+from acg_rag_engine.schemas.bangumi import CharacterSummary, ImageAsset, SourceMeta, SubjectSummary
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -55,6 +55,7 @@ class SQLiteStore:
                     score REAL,
                     rank INTEGER,
                     tags_json TEXT NOT NULL,
+                    image_json TEXT,
                     source_json TEXT NOT NULL,
                     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
                 );
@@ -66,12 +67,21 @@ class SQLiteStore:
                     summary TEXT,
                     character_type_json TEXT,
                     tags_json TEXT NOT NULL,
+                    image_json TEXT,
                     source_json TEXT NOT NULL,
                     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
                 );
                 """
             )
+            self._ensure_column(connection, "subjects", "image_json", "TEXT")
+            self._ensure_column(connection, "characters", "image_json", "TEXT")
         self._initialized = True
+
+    @staticmethod
+    def _ensure_column(connection: sqlite3.Connection, table: str, column: str, definition: str) -> None:
+        columns = {row["name"] for row in connection.execute(f"PRAGMA table_info({table})")}
+        if column not in columns:
+            connection.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
 
     def get_subject(self, subject_id: int) -> SubjectSummary | None:
         self.initialize()
@@ -84,8 +94,8 @@ class SQLiteStore:
         with self._connect() as connection:
             connection.execute(
                 """
-                INSERT INTO subjects (id, name, name_cn, summary, subject_type_json, score, rank, tags_json, source_json)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO subjects (id, name, name_cn, summary, subject_type_json, score, rank, tags_json, image_json, source_json)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
                     name = excluded.name,
                     name_cn = excluded.name_cn,
@@ -94,6 +104,7 @@ class SQLiteStore:
                     score = excluded.score,
                     rank = excluded.rank,
                     tags_json = excluded.tags_json,
+                    image_json = excluded.image_json,
                     source_json = excluded.source_json,
                     updated_at = CURRENT_TIMESTAMP
                 """,
@@ -106,6 +117,7 @@ class SQLiteStore:
                     subject.score,
                     subject.rank,
                     json.dumps(subject.tags, ensure_ascii=False),
+                    json.dumps(subject.image.model_dump(), ensure_ascii=False) if subject.image else None,
                     json.dumps(subject.source.model_dump(), ensure_ascii=False),
                 ),
             )
@@ -121,14 +133,15 @@ class SQLiteStore:
         with self._connect() as connection:
             connection.execute(
                 """
-                INSERT INTO characters (id, name, name_cn, summary, character_type_json, tags_json, source_json)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO characters (id, name, name_cn, summary, character_type_json, tags_json, image_json, source_json)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
                     name = excluded.name,
                     name_cn = excluded.name_cn,
                     summary = excluded.summary,
                     character_type_json = excluded.character_type_json,
                     tags_json = excluded.tags_json,
+                    image_json = excluded.image_json,
                     source_json = excluded.source_json,
                     updated_at = CURRENT_TIMESTAMP
                 """,
@@ -139,6 +152,7 @@ class SQLiteStore:
                     character.summary,
                     json.dumps(character.type),
                     json.dumps(character.tags, ensure_ascii=False),
+                    json.dumps(character.image.model_dump(), ensure_ascii=False) if character.image else None,
                     json.dumps(character.source.model_dump(), ensure_ascii=False),
                 ),
             )
@@ -154,6 +168,7 @@ class SQLiteStore:
             score=row["score"],
             rank=row["rank"],
             tags=json.loads(row["tags_json"]),
+            image=ImageAsset.model_validate(json.loads(row["image_json"])) if row["image_json"] else None,
             source=SourceMeta.model_validate(json.loads(row["source_json"])),
         )
 
@@ -166,5 +181,6 @@ class SQLiteStore:
             summary=row["summary"],
             type=json.loads(row["character_type_json"]),
             tags=json.loads(row["tags_json"]),
+            image=ImageAsset.model_validate(json.loads(row["image_json"])) if row["image_json"] else None,
             source=SourceMeta.model_validate(json.loads(row["source_json"])),
         )

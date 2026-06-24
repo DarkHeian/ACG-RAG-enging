@@ -17,12 +17,21 @@ class DebugTracer:
         if not self.enabled:
             return
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        payload = data.model_dump(mode="json") if hasattr(data, "model_dump") else data
         event = {
             "timestamp": datetime.now(timezone.utc).isoformat(),
             "request_id": request_id,
             "stage": stage,
-            "data": payload,
+            "data": self._serialize(data),
         }
         with self.path.open("a", encoding="utf-8") as stream:
             stream.write(json.dumps(event, ensure_ascii=False, default=str) + "\n")
+
+    @classmethod
+    def _serialize(cls, value: Any) -> Any:
+        if hasattr(value, "model_dump"):
+            return cls._serialize(value.model_dump(mode="json"))
+        if isinstance(value, dict):
+            return {str(key): cls._serialize(item) for key, item in value.items()}
+        if isinstance(value, (list, tuple)):
+            return [cls._serialize(item) for item in value]
+        return value

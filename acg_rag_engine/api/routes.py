@@ -4,17 +4,19 @@ from typing import Annotated
 
 import httpx
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
+from fastapi.responses import FileResponse
 
 from acg_rag_engine.config import get_settings
 from acg_rag_engine.core import RateLimitExceeded, RequestDeduplicator, SlidingWindowRateLimiter
 from acg_rag_engine.schemas import EvidencePacket, QueryRequest
-from acg_rag_engine.services import CharacterService, QueryEngine, SubjectService
+from acg_rag_engine.services import CharacterService, ImageCache, QueryEngine, SubjectService
 
 
 router = APIRouter()
-_subject_service = SubjectService()
-_character_service = CharacterService()
-_query_engine = QueryEngine(subject_service=_subject_service)
+_image_cache = ImageCache()
+_subject_service = SubjectService(image_cache=_image_cache)
+_character_service = CharacterService(image_cache=_image_cache)
+_query_engine = QueryEngine(subject_service=_subject_service, character_service=_character_service)
 _rate_limiter = SlidingWindowRateLimiter(limit=get_settings().query_rate_limit_per_minute)
 _request_deduplicator = RequestDeduplicator()
 
@@ -92,7 +94,24 @@ async def get_character(character_id: int):
         raise _translate_error(error) from error
 
 
+@router.get("/images/{asset_id}", dependencies=[Depends(enforce_rate_limit), Depends(enforce_engine_auth)])
+async def get_cached_image(asset_id: str) -> FileResponse:
+    try:
+        path = _image_cache.get_path(asset_id)
+    except ValueError as error:
+        raise HTTPException(status_code=404, detail="Image not found") from error
+    if path is None:
+        raise HTTPException(status_code=404, detail="Image not found")
+    return FileResponse(path)
+
+
+def get_image_cache() -> ImageCache:
+    return _image_cache
+
+
 async def close_services() -> None:
     """Application lifespan hook for the shared HTTP clients."""
     await _subject_service.client.aclose()
     await _character_service.client.aclose()
+    await _character_service.moegirl_client.aclose()
+    await _image_cache.aclose()

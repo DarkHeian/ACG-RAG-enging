@@ -11,6 +11,14 @@ class SourceMeta(BaseModel):
     url: str | None = None
 
 
+class ImageAsset(BaseModel):
+    """A locally served cached image, with its upstream URL retained for refreshes."""
+
+    asset_id: str
+    url: str
+    source_url: str
+
+
 class SubjectSummary(BaseModel):
     model_config = ConfigDict(extra="allow")
 
@@ -22,6 +30,7 @@ class SubjectSummary(BaseModel):
     score: float | None = None
     rank: int | None = None
     tags: list[str] = Field(default_factory=list)
+    image: ImageAsset | None = None
     source: SourceMeta = Field(default_factory=SourceMeta)
 
 
@@ -34,6 +43,7 @@ class CharacterSummary(BaseModel):
     summary: str | None = None
     type: int | str | None = None
     tags: list[str] = Field(default_factory=list)
+    image: ImageAsset | None = None
     source: SourceMeta = Field(default_factory=SourceMeta)
 
 
@@ -51,6 +61,12 @@ class PersonSummary(BaseModel):
 
 class SearchResult(BaseModel):
     items: list[SubjectSummary]
+    total: int | None = None
+    source: SourceMeta = Field(default_factory=SourceMeta)
+
+
+class CharacterSearchResult(BaseModel):
+    items: list[CharacterSummary]
     total: int | None = None
     source: SourceMeta = Field(default_factory=SourceMeta)
 

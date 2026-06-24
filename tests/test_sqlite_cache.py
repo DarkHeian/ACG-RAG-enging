@@ -1,7 +1,13 @@
 import asyncio
 
 from acg_rag_engine.services import CharacterService, SubjectService
+from acg_rag_engine.schemas import ImageAsset, SourceMeta, SubjectSummary
 from acg_rag_engine.storage import SQLiteStore
+
+
+class FakeMoeGirlClient:
+    async def get_lead_image(self, title: str) -> str | None:
+        return None
 
 
 class FakeBangumiClient:
@@ -54,7 +60,7 @@ def test_character_service_uses_sqlite_cache(tmp_path) -> None:
     async def run() -> None:
         client = FakeBangumiClient()
         store = SQLiteStore(f"sqlite:///{tmp_path / 'cache.db'}")
-        service = CharacterService(client=client, store=store)
+        service = CharacterService(client=client, store=store, moegirl_client=FakeMoeGirlClient())  # type: ignore[arg-type]
 
         first = await service.get_character(2)
         second = await service.get_character(2)
@@ -63,5 +69,53 @@ def test_character_service_uses_sqlite_cache(tmp_path) -> None:
         assert second == first
         assert second.type == 1
         assert second.tags == ["main character"]
+
+    asyncio.run(run())
+
+
+def test_sqlite_persists_local_image_reference(tmp_path) -> None:
+    store = SQLiteStore(f"sqlite:///{tmp_path / 'cache.db'}")
+    store.save_subject(
+        SubjectSummary(
+            id=7,
+            name="Test subject",
+            source=SourceMeta(source_id=7),
+            image=ImageAsset(
+                asset_id="bangumi-subject-7",
+                url="/images/bangumi-subject-7",
+                source_url="https://images.example/subject.jpg",
+            ),
+        )
+    )
+
+    cached = store.get_subject(7)
+    assert cached is not None
+    assert cached.image is not None
+    assert cached.image.url == "/images/bangumi-subject-7"
+
+
+def test_character_service_uses_moegirl_when_bangumi_has_no_image(tmp_path) -> None:
+    class FallbackMoeGirlClient:
+        async def get_lead_image(self, title: str) -> str | None:
+            assert title == "丛雨"
+            return "https://images.example/moegirl.png"
+
+    class FakeImageCache:
+        async def ensure(self, asset_id: str, source_url: str) -> ImageAsset:
+            return ImageAsset(asset_id=asset_id, url=f"/images/{asset_id}", source_url=source_url)
+
+    async def run() -> None:
+        client = FakeBangumiClient()
+        service = CharacterService(
+            client=client,
+            store=SQLiteStore(f"sqlite:///{tmp_path / 'cache.db'}"),
+            image_cache=FakeImageCache(),  # type: ignore[arg-type]
+            moegirl_client=FallbackMoeGirlClient(),  # type: ignore[arg-type]
+        )
+        character = await service.get_character(2)
+
+        assert character.image is not None
+        assert character.image.asset_id == "moegirl-character-2"
+        assert character.image.source_url == "https://images.example/moegirl.png"
 
     asyncio.run(run())
