@@ -33,7 +33,7 @@ class PlannerRouter:
             for _ in range(self.max_retries + 1):
                 try:
                     return await planner.create_plan(user_text, enabled_tools)
-                except (httpx.TimeoutException, httpx.TransportError, httpx.HTTPStatusError) as error:
+                except Exception as error:
                     last_error = error
         if last_error:
             raise last_error
