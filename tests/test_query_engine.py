@@ -14,9 +14,18 @@ class FakeSubjectService:
         )
 
 
+class DossierPlanner:
+    async def create_plan(self, user_text: str, enabled_tools: list[str]) -> QueryPlan:
+        assert "lookup_subject_dossier" in enabled_tools
+        return QueryPlan(
+            is_acg_query=True,
+            actions=[PlannerAction(tool="lookup_subject_dossier", arguments={"name": "千恋万花"})],
+        )
+
+
 def test_query_engine_returns_structured_evidence() -> None:
     async def run() -> None:
-        engine = QueryEngine(subject_service=FakeSubjectService())  # type: ignore[arg-type]
+        engine = QueryEngine(subject_service=FakeSubjectService(), planner=DossierPlanner())  # type: ignore[arg-type]
         packet = await engine.execute(QueryRequest(request_id="request-1", raw_query="千恋万花"))
         assert packet.status == "ok"
         assert packet.evidence[0].title == "千恋＊万花"

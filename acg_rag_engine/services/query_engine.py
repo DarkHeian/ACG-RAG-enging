@@ -206,7 +206,15 @@ class QueryEngine:
             return None, sources
 
         for candidate in candidates_to_verify[:4]:
-            result = await self.subject_service.search_subjects(candidate, limit=3)
+            try:
+                result = await self.subject_service.search_subjects(candidate, limit=3)
+            except Exception:
+                self.tracer.record(
+                    request_id,
+                    "bangumi_verification_error",
+                    {"candidate": candidate, "reason": "bangumi_api_error"},
+                )
+                continue
             self.tracer.record(
                 request_id,
                 "bangumi_verification",
