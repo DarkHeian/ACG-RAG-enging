@@ -22,8 +22,10 @@ class SubjectService:
 
     async def get_subject(self, subject_id: int) -> SubjectSummary:
         cached = self.store.get_subject(subject_id)
-        if cached is not None:
+        if cached is not None and cached.image is not None:
             return await self._refresh_image(cached)
+        # Cache miss or cached without image (search API may omit images):
+        # fetch full detail from Bangumi which always includes images.
         raw = await self.client.get_subject(subject_id)
         subject = await self._to_summary(raw)
         self.store.save_subject(subject)

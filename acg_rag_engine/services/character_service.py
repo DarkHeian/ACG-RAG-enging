@@ -24,8 +24,10 @@ class CharacterService:
 
     async def get_character(self, character_id: int) -> CharacterSummary:
         cached = self.store.get_character(character_id)
-        if cached is not None:
+        if cached is not None and cached.image is not None:
             return await self._refresh_image(cached)
+        # Cache miss or cached without image (search API may omit images):
+        # fetch full detail from Bangumi which always includes images.
         raw = await self.client.get_character(character_id)
         character = await self._to_summary(raw)
         self.store.save_character(character)

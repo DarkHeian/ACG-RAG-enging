@@ -151,6 +151,21 @@ class QueryEngine:
             self.tracer.record(request.request_id, "response_sent", packet)
             return packet
 
+        # Enrich images from individual subject detail (search API may omit images)
+        for item in result.items:
+            if item.image is None:
+                try:
+                    detail = await self.subject_service.get_subject(item.id)
+                    if detail.image:
+                        item.image = detail.image
+                        self.tracer.record(
+                            request.request_id,
+                            "image_enriched",
+                            {"subject_id": item.id, "image_url": detail.image.url},
+                        )
+                except Exception:
+                    pass
+
         try:
             if any(item.image is None for item in result.items):
                 warnings.append("image_unavailable")
@@ -302,6 +317,21 @@ class QueryEngine:
             packet = EvidencePacket(request_id=request.request_id, status="not_found", warnings=warnings)
             self.tracer.record(request.request_id, "response_sent", packet)
             return packet
+
+        # Enrich images from individual character detail (search API may omit images)
+        for item in result.items:
+            if item.image is None:
+                try:
+                    detail = await self.character_service.get_character(item.id)
+                    if detail.image:
+                        item.image = detail.image
+                        self.tracer.record(
+                            request.request_id,
+                            "image_enriched",
+                            {"character_id": item.id, "image_url": detail.image.url},
+                        )
+                except Exception:
+                    pass
 
         if any(item.image is None for item in result.items):
             warnings.append("image_unavailable")
