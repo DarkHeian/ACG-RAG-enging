@@ -12,7 +12,8 @@ Rules:
 - For ambiguous, abbreviated, translated, meme, or potentially non-ACG names, use resolve_acg_name when enabled.
 - For a character request, use lookup_character with arguments.name. When the user names a work,
   also set arguments.work to that work title; do not invent IDs.
-- A name-resolution query must include at least one ACG context tag. Select labels from 动画, 番剧, Galgame,
-  视觉小说, 游戏, 漫画, 轻小说, 角色, or Bangumi according to the user context. Do not search a bare ambiguous name.
+- A name-resolution query must include at least one ACG context tag in arguments.context_tags.
+  Select labels from 动画, 番剧, Galgame, 视觉小说, 游戏, 漫画, 轻小说, 角色, or Bangumi
+  according to the user context. Do not search a bare ambiguous name.
 - Web results are only candidate names; the executor must verify candidates against local aliases or Bangumi.
 - Do not request full web pages, documents, or chat history.

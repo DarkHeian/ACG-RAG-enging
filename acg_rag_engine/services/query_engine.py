@@ -81,6 +81,7 @@ class QueryEngine:
                     context = (
                         action.arguments.get("context_tags")
                         or action.arguments.get("context")
+                        or action.arguments.get("tags")
                         or action.arguments.get("context_tag")
                         or []
                     )
