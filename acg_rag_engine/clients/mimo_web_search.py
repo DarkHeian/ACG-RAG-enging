@@ -101,17 +101,13 @@ class MimoWebSearchClient:
 
             sources: list[WebSearchSource] = []
             for annotation in message.get("annotations", []) or []:
-                if isinstance(annotation, dict):
-                    url_citations = annotation.get("url_citations", []) or []
-                    if isinstance(url_citations, list):
-                        for citation in url_citations:
-                            if isinstance(citation, dict):
-                                sources.append(
-                                    WebSearchSource(
-                                        title=citation.get("title"),
-                                        url=citation.get("url"),
-                                    )
-                                )
+                if isinstance(annotation, dict) and annotation.get("type") == "url_citation":
+                    sources.append(
+                        WebSearchSource(
+                            title=annotation.get("title"),
+                            url=annotation.get("url"),
+                        )
+                    )
 
             return MimoWebResolution(
                 original_name=original_name,
