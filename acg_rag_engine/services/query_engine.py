@@ -55,9 +55,15 @@ class QueryEngine:
             )
             self.tracer.record(request.request_id, "planner_plan", plan)
             if not plan.is_acg_query:
-                packet = EvidencePacket(request_id=request.request_id, status="not_acg")
-                self.tracer.record(request.request_id, "response_sent", packet)
-                return packet
+                # Planner may misclassify casual phrasing; fall back to keyword search
+                # when the raw query contains obvious ACG context words.
+                if self._looks_like_acg(request.raw_query):
+                    warnings.append("planner_false_not_acg")
+                    self.tracer.record(request.request_id, "planner_fallback", {"reason": "false_not_acg"})
+                else:
+                    packet = EvidencePacket(request_id=request.request_id, status="not_acg")
+                    self.tracer.record(request.request_id, "response_sent", packet)
+                    return packet
             for action in plan.actions:
                 if action.tool not in {"lookup_subject_dossier", "lookup_character", "resolve_acg_name"}:
                     continue
@@ -236,6 +242,16 @@ class QueryEngine:
 
         self.tracer.record(request_id, "name_resolution_failed", {"reason": "no_bangumi_match"})
         return None, sources
+
+    @staticmethod
+    def _looks_like_acg(text: str) -> bool:
+        """Cheap heuristic: does the text contain ACG context keywords?"""
+        keywords = [
+            "番", "动漫", "动画", "漫画", "游戏", "Galgame", "galgame",
+            "轻小说", "角色", "声优", "新番", "里番", "百合", "后宫",
+            "异世界", "视觉小说", "里界",
+        ]
+        return any(kw in text for kw in keywords)
 
     async def _execute_character_lookup(
         self,
