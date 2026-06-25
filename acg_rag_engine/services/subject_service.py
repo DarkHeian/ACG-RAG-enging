@@ -32,15 +32,20 @@ class SubjectService:
         return subject
 
     async def search_subjects(
-        self, keyword: str, type: int | None = None, limit: int = 10
+        self,
+        keyword: str,
+        type: int | None = None,
+        limit: int = 10,
+        save_results: bool = True,
     ) -> SearchResult:
         raw = await self.client.search_subjects(keyword, type=type, limit=limit)
         # The current endpoint returns a list; retain a tolerant branch for future API adapters.
         items: list[dict[str, Any]] = raw.get("data", []) if isinstance(raw, dict) else raw
         total = raw.get("total") if isinstance(raw, dict) else len(items)
         summaries = [await self._to_summary(item) for item in items]
-        for summary in summaries:
-            self.store.save_subject(summary)
+        if save_results:
+            for summary in summaries:
+                self.store.save_subject(summary)
         return SearchResult(items=summaries, total=total)
 
     async def _to_summary(self, raw: dict[str, Any]) -> SubjectSummary:

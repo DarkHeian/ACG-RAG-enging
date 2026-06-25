@@ -1,4 +1,5 @@
 import asyncio
+import sqlite3
 
 from acg_rag_engine.services import CharacterService, SubjectService
 from acg_rag_engine.schemas import ImageAsset, SourceMeta, SubjectSummary
@@ -52,6 +53,39 @@ def test_subject_service_uses_sqlite_cache(tmp_path) -> None:
         assert second == first
         assert second.type == 4
         assert second.tags == ["galgame"]
+
+    asyncio.run(run())
+
+
+def test_subject_search_can_skip_sqlite_cache_for_verification(tmp_path) -> None:
+    async def run() -> None:
+        class SearchClient(FakeBangumiClient):
+            async def search_subjects(self, keyword: str, type: int | None = None, limit: int = 10) -> dict:
+                return {
+                    "data": [
+                        {
+                            "id": 613476,
+                            "name": "手搖飲店模擬器",
+                            "name_cn": "奶茶店模拟器",
+                            "summary": "verification-only result",
+                            "type": 4,
+                            "rating": {},
+                            "tags": [],
+                        }
+                    ],
+                    "total": 1,
+                }
+
+        store = SQLiteStore(f"sqlite:///{tmp_path / 'cache.db'}")
+        service = SubjectService(client=SearchClient(), store=store)
+
+        result = await service.search_subjects("奶茶店模拟器", limit=3, save_results=False)
+
+        assert result.items[0].id == 613476
+        store.initialize()
+        with sqlite3.connect(store.database_path) as connection:
+            row = connection.execute("SELECT id FROM subjects WHERE id = ?", (613476,)).fetchone()
+        assert row is None
 
     asyncio.run(run())
 

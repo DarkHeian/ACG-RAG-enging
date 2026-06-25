@@ -280,8 +280,8 @@ class QueryEngine:
 
         Returns (canonical_name, sources). canonical_name is None if resolution failed.
         """
-        media_context = "、".join(str(tag) for tag in context_tags if tag) or "ACG作品"
-        web_query = f"{extracted_name} 指的是哪部{media_context}？请联网查证正式名称并给出候选。"
+        media_context = self._resolution_media_context(context_tags)
+        web_query = f"{extracted_name} 是什么{media_context}？请联网查证正式名称并给出候选。"
 
         self.tracer.record(
             request_id,
@@ -327,7 +327,7 @@ class QueryEngine:
                     return candidate, sources
 
             try:
-                result = await self.subject_service.search_subjects(candidate, limit=3)
+                result = await self.subject_service.search_subjects(candidate, limit=3, save_results=False)
             except Exception:
                 self.tracer.record(
                     request_id,
@@ -428,6 +428,24 @@ class QueryEngine:
     @staticmethod
     def _title_key(value: str) -> str:
         return "".join(ch.casefold() for ch in value if ch.isalnum())
+
+    @staticmethod
+    def _resolution_media_context(context_tags: list[str]) -> str:
+        normalized = [str(tag).strip() for tag in context_tags if str(tag).strip()]
+        lowered = {tag.lower() for tag in normalized}
+        if lowered & {"galgame", "gal", "视觉小说", "visual novel", "vn"}:
+            return "Galgame"
+        if any(tag in {"动画", "番剧", "动漫"} for tag in normalized):
+            return "动漫"
+        if "漫画" in normalized:
+            return "漫画"
+        if "轻小说" in normalized:
+            return "轻小说"
+        if "角色" in normalized:
+            return "角色"
+        if "游戏" in normalized:
+            return "游戏"
+        return "ACG作品"
 
     @staticmethod
     def _context_tags_from_args(arguments: dict) -> list[str]:

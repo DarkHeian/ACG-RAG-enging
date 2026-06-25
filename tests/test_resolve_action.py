@@ -32,7 +32,7 @@ class SubjectServiceSpy:
     def __init__(self, expected_keyword: str = "恋人不行") -> None:
         self.expected_keyword = expected_keyword
 
-    async def search_subjects(self, keyword: str, limit: int = 10) -> SearchResult:
+    async def search_subjects(self, keyword: str, limit: int = 10, save_results: bool = True) -> SearchResult:
         assert keyword == self.expected_keyword, f"Expected {self.expected_keyword}, got {keyword}"
         return SearchResult(
             items=[SubjectSummary(id=1, name=keyword, source=SourceMeta(source_id=1))]
@@ -110,10 +110,10 @@ def test_lookup_action_accepts_title_fallback() -> None:
             )
 
     class TitleSubjectService(SubjectServiceSpy):
-        async def search_subjects(self, keyword: str, limit: int = 10) -> SearchResult:
-            assert keyword == "利群与青岛", f"Expected 利群与青岛, got {keyword}"
-            return SearchResult(
-                items=[SubjectSummary(id=1, name=keyword, source=SourceMeta(source_id=1))]
+            async def search_subjects(self, keyword: str, limit: int = 10, save_results: bool = True) -> SearchResult:
+                assert keyword == "利群与青岛", f"Expected 利群与青岛, got {keyword}"
+                return SearchResult(
+                    items=[SubjectSummary(id=1, name=keyword, source=SourceMeta(source_id=1))]
             )
 
     async def run() -> None:
@@ -143,7 +143,8 @@ def test_resolve_action_rejects_unresolved_galgame_nickname_redirect() -> None:
             )
 
     class BangumiMismatch:
-        async def search_subjects(self, keyword: str, limit: int = 10) -> SearchResult:
+        async def search_subjects(self, keyword: str, limit: int = 10, save_results: bool = True) -> SearchResult:
+            assert save_results is False
             assert keyword == "蜜雪冰城"
             return SearchResult(
                 items=[SubjectSummary(id=432937, name="雪王驾到", source=SourceMeta(source_id=432937))]
@@ -175,6 +176,43 @@ def test_resolve_action_rejects_unresolved_galgame_nickname_redirect() -> None:
     asyncio.run(run())
 
 
+def test_resolve_action_uses_specific_media_context_without_generic_pollution() -> None:
+    class MixedTagPlanner:
+        async def create_plan(self, user_text: str, enabled_tools: list[str]) -> QueryPlan:
+            return QueryPlan(
+                is_acg_query=True,
+                actions=[
+                    PlannerAction(
+                        tool="resolve_acg_name",
+                        arguments={"name": "蜜雪冰城", "context_tags": ["Galgame", "ACG作品"]},
+                    )
+                ],
+            )
+
+    class CapturingResolver:
+        def __init__(self) -> None:
+            self.raw_query = ""
+
+        async def resolve_name(self, raw_query: str, original_name: str = "") -> MimoWebResolution:
+            self.raw_query = raw_query
+            return MimoWebResolution(original_name=original_name, canonical_name=None, candidates=[])
+
+    async def run() -> None:
+        resolver = CapturingResolver()
+        engine = QueryEngine(
+            subject_service=SubjectServiceSpy("unused"),
+            planner=MixedTagPlanner(),
+            web_resolver=resolver,
+        )  # type: ignore[arg-type]
+        packet = await engine.execute(QueryRequest(request_id="resolve-specific-context", raw_query="蜜雪冰城 这个gal嘛"))
+
+        assert packet.status == "not_found"
+        assert resolver.raw_query.startswith("蜜雪冰城 是什么Galgame？")
+        assert "ACG作品" not in resolver.raw_query
+
+    asyncio.run(run())
+
+
 def test_resolve_action_uses_moegirl_verification_for_galgame_context() -> None:
     class GalResolvePlanner:
         async def create_plan(self, user_text: str, enabled_tools: list[str]) -> QueryPlan:
@@ -189,7 +227,8 @@ def test_resolve_action_uses_moegirl_verification_for_galgame_context() -> None:
             )
 
     class BangumiShouldNotVerifyFirst:
-        async def search_subjects(self, keyword: str, limit: int = 10) -> SearchResult:
+        async def search_subjects(self, keyword: str, limit: int = 10, save_results: bool = True) -> SearchResult:
+            assert save_results is False
             raise AssertionError("Galgame resolution should verify Moegirl before Bangumi fallback")
 
     class MoegirlVerifier:
