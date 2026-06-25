@@ -346,13 +346,19 @@ class QueryEngine:
                     ],
                 },
             )
-            if result.items:
+            if self._bangumi_result_matches_candidate(candidate, result):
                 self.tracer.record(
                     request_id,
                     "name_resolution_verified",
                     {"original_name": extracted_name, "canonical_name": candidate, "source": "bangumi"},
                 )
                 return candidate, sources
+            if result.items:
+                self.tracer.record(
+                    request_id,
+                    "bangumi_verification_rejected",
+                    {"candidate": candidate, "reason": "title_mismatch"},
+                )
 
             if self._should_try_moegirl_subject_fallback(context_tags):
                 if await self._verify_moegirl_candidate(request_id, candidate, context_tags):
@@ -389,7 +395,39 @@ class QueryEngine:
                 ],
             },
         )
-        return bool(result.items)
+        if self._moegirl_result_matches_candidate(candidate, result):
+            return True
+        if result.items:
+            self.tracer.record(
+                request_id,
+                "moegirl_verification_rejected",
+                {"candidate": candidate, "reason": "title_mismatch"},
+            )
+        return False
+
+    @classmethod
+    def _bangumi_result_matches_candidate(cls, candidate: str, result) -> bool:
+        return any(
+            cls._same_titleish(candidate, item.name) or cls._same_titleish(candidate, item.name_cn or "")
+            for item in (result.items or [])
+        )
+
+    @classmethod
+    def _moegirl_result_matches_candidate(cls, candidate: str, result) -> bool:
+        return any(
+            cls._same_titleish(candidate, item.name) or cls._same_titleish(candidate, item.name_cn or "")
+            for item in (result.items or [])
+        )
+
+    @classmethod
+    def _same_titleish(cls, left: str, right: str) -> bool:
+        left_key = cls._title_key(left)
+        right_key = cls._title_key(right)
+        return bool(left_key) and left_key == right_key
+
+    @staticmethod
+    def _title_key(value: str) -> str:
+        return "".join(ch.casefold() for ch in value if ch.isalnum())
 
     @staticmethod
     def _context_tags_from_args(arguments: dict) -> list[str]:

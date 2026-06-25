@@ -35,7 +35,7 @@ class SubjectServiceSpy:
     async def search_subjects(self, keyword: str, limit: int = 10) -> SearchResult:
         assert keyword == self.expected_keyword, f"Expected {self.expected_keyword}, got {keyword}"
         return SearchResult(
-            items=[SubjectSummary(id=1, name="resolved", source=SourceMeta(source_id=1))]
+            items=[SubjectSummary(id=1, name=keyword, source=SourceMeta(source_id=1))]
         )
 
 
@@ -113,7 +113,7 @@ def test_lookup_action_accepts_title_fallback() -> None:
         async def search_subjects(self, keyword: str, limit: int = 10) -> SearchResult:
             assert keyword == "利群与青岛", f"Expected 利群与青岛, got {keyword}"
             return SearchResult(
-                items=[SubjectSummary(id=1, name="resolved", source=SourceMeta(source_id=1))]
+                items=[SubjectSummary(id=1, name=keyword, source=SourceMeta(source_id=1))]
             )
 
     async def run() -> None:
@@ -125,6 +125,52 @@ def test_lookup_action_accepts_title_fallback() -> None:
             QueryRequest(request_id="title-action", raw_query="你看过 利群与青岛 这个番嘛")
         )
         assert packet.status == "ok"
+
+    asyncio.run(run())
+
+
+def test_resolve_action_rejects_unresolved_galgame_nickname_redirect() -> None:
+    class GalNicknamePlanner:
+        async def create_plan(self, user_text: str, enabled_tools: list[str]) -> QueryPlan:
+            return QueryPlan(
+                is_acg_query=True,
+                actions=[
+                    PlannerAction(
+                        tool="resolve_acg_name",
+                        arguments={"name": "蜜雪冰城", "context_tags": ["Galgame"]},
+                    )
+                ],
+            )
+
+    class BangumiMismatch:
+        async def search_subjects(self, keyword: str, limit: int = 10) -> SearchResult:
+            assert keyword == "蜜雪冰城"
+            return SearchResult(
+                items=[SubjectSummary(id=432937, name="雪王驾到", source=SourceMeta(source_id=432937))]
+            )
+
+    class MoegirlMismatch:
+        async def search_subjects(
+            self, keyword: str, context_tags: list[str] | None = None, limit: int = 5
+        ) -> SearchResult:
+            assert keyword == "蜜雪冰城"
+            return SearchResult(
+                items=[SubjectSummary(id=463339, name="雪王", name_cn="雪王", source=SourceMeta(source="moegirl", source_id=463339))],
+                total=1,
+                source=SourceMeta(source="moegirl"),
+            )
+
+    async def run() -> None:
+        engine = QueryEngine(
+            subject_service=BangumiMismatch(),  # type: ignore[arg-type]
+            moegirl_service=MoegirlMismatch(),  # type: ignore[arg-type]
+            planner=GalNicknamePlanner(),
+            web_resolver=FakeWebResolver("蜜雪冰城"),
+        )  # type: ignore[arg-type]
+        packet = await engine.execute(QueryRequest(request_id="resolve-gal-nickname", raw_query="蜜雪冰城 这个gal嘛"))
+
+        assert packet.status == "not_found"
+        assert "name_resolution_failed" in packet.warnings
 
     asyncio.run(run())
 
