@@ -9,14 +9,21 @@ from fastapi.responses import FileResponse
 from acg_rag_engine.config import get_settings
 from acg_rag_engine.core import RateLimitExceeded, RequestDeduplicator, SlidingWindowRateLimiter
 from acg_rag_engine.schemas import EvidencePacket, QueryRequest
-from acg_rag_engine.services import CharacterService, ImageCache, QueryEngine, SubjectService
+from acg_rag_engine.clients import MoeGirlClient
+from acg_rag_engine.services import CharacterService, ImageCache, MoeGirlService, QueryEngine, SubjectService
 
 
 router = APIRouter()
 _image_cache = ImageCache()
+_moegirl_client = MoeGirlClient()
 _subject_service = SubjectService(image_cache=_image_cache)
-_character_service = CharacterService(image_cache=_image_cache)
-_query_engine = QueryEngine(subject_service=_subject_service, character_service=_character_service)
+_character_service = CharacterService(image_cache=_image_cache, moegirl_client=_moegirl_client)
+_moegirl_service = MoeGirlService(client=_moegirl_client, image_cache=_image_cache)
+_query_engine = QueryEngine(
+    subject_service=_subject_service,
+    character_service=_character_service,
+    moegirl_service=_moegirl_service,
+)
 _rate_limiter = SlidingWindowRateLimiter(limit=get_settings().query_rate_limit_per_minute)
 _request_deduplicator = RequestDeduplicator()
 
@@ -113,5 +120,5 @@ async def close_services() -> None:
     """Application lifespan hook for the shared HTTP clients."""
     await _subject_service.client.aclose()
     await _character_service.client.aclose()
-    await _character_service.moegirl_client.aclose()
+    await _moegirl_client.aclose()
     await _image_cache.aclose()

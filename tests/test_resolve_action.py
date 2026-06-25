@@ -127,3 +127,47 @@ def test_lookup_action_accepts_title_fallback() -> None:
         assert packet.status == "ok"
 
     asyncio.run(run())
+
+
+def test_resolve_action_uses_moegirl_verification_for_galgame_context() -> None:
+    class GalResolvePlanner:
+        async def create_plan(self, user_text: str, enabled_tools: list[str]) -> QueryPlan:
+            return QueryPlan(
+                is_acg_query=True,
+                actions=[
+                    PlannerAction(
+                        tool="resolve_acg_name",
+                        arguments={"name": "柚子社那部", "context_tags": ["Galgame"]},
+                    )
+                ],
+            )
+
+    class BangumiShouldNotVerifyFirst:
+        async def search_subjects(self, keyword: str, limit: int = 10) -> SearchResult:
+            raise AssertionError("Galgame resolution should verify Moegirl before Bangumi fallback")
+
+    class MoegirlVerifier:
+        async def search_subjects(
+            self, keyword: str, context_tags: list[str] | None = None, limit: int = 5
+        ) -> SearchResult:
+            assert keyword == "千恋万花"
+            assert context_tags == ["Galgame"]
+            return SearchResult(
+                items=[SubjectSummary(id=123, name="千恋＊万花", source=SourceMeta(source="moegirl", source_id=123))],
+                total=1,
+                source=SourceMeta(source="moegirl"),
+            )
+
+    async def run() -> None:
+        engine = QueryEngine(
+            subject_service=BangumiShouldNotVerifyFirst(),  # type: ignore[arg-type]
+            moegirl_service=MoegirlVerifier(),  # type: ignore[arg-type]
+            planner=GalResolvePlanner(),
+            web_resolver=FakeWebResolver("千恋万花"),
+        )  # type: ignore[arg-type]
+        packet = await engine.execute(QueryRequest(request_id="resolve-gal", raw_query="柚子社那部 gal"))
+
+        assert packet.status == "ok"
+        assert packet.evidence[0].source.source == "moegirl"
+
+    asyncio.run(run())

@@ -10,6 +10,7 @@ from acg_rag_engine.planner.clients import PlannerConfigurationError
 from acg_rag_engine.schemas import EvidenceItem, EvidencePacket, QueryRequest, SourceMeta
 
 from .character_service import CharacterService
+from .moegirl_service import MoeGirlService
 from .subject_service import SubjectService
 
 
@@ -28,12 +29,16 @@ class QueryEngine:
         self,
         subject_service: SubjectService | None = None,
         character_service: CharacterService | None = None,
+        moegirl_service: MoeGirlService | None = None,
         planner: QueryPlanner | None = None,
         web_resolver: WebNameResolver | None = None,
         tracer: DebugTracer | None = None,
     ) -> None:
         self.subject_service = subject_service or SubjectService()
         self.character_service = character_service or CharacterService()
+        self.moegirl_service = moegirl_service or MoeGirlService(
+            image_cache=getattr(self.subject_service, "image_cache", None)
+        )
         settings = get_settings()
         self.planner = planner or PlannerRouter(
             [MimoPlannerClient(settings), DeepSeekPlannerClient(settings)], settings.planner_max_retries
@@ -47,6 +52,7 @@ class QueryEngine:
         keyword = request.raw_query
         character_work: str | None = None
         selected_tool = "lookup_subject_dossier"
+        subject_context_tags = self._infer_context_tags(request.raw_query)
         resolution_sources: list[dict] = []
         try:
             plan = await self.planner.create_plan(
@@ -79,8 +85,11 @@ class QueryEngine:
 
                 if action.tool == "lookup_character":
                     selected_tool = "lookup_character"
+                    character_context = self._context_tags_from_args(action.arguments)
                     work = action.arguments.get("work")
                     character_work = str(work) if work else None
+                    if character_context:
+                        subject_context_tags = character_context
                     break
 
                 if action.tool == "resolve_acg_name":
@@ -92,6 +101,7 @@ class QueryEngine:
                         or []
                     )
                     context_tags = context if isinstance(context, list) else [context]
+                    subject_context_tags = [str(tag) for tag in context_tags if tag]
                     canonical, sources = await self._resolve_acg_name(
                         request.request_id, keyword, context_tags
                     )
@@ -111,6 +121,9 @@ class QueryEngine:
 
                 # lookup_subject_dossier
                 selected_tool = "lookup_subject_dossier"
+                planned_context = self._context_tags_from_args(action.arguments)
+                if planned_context:
+                    subject_context_tags = planned_context
                 break
         except PlannerConfigurationError:
             warnings.append("planner_fallback")
@@ -131,6 +144,7 @@ class QueryEngine:
                 if canonical:
                     keyword = canonical
                     selected_tool = "lookup_subject_dossier"
+                    subject_context_tags = self._infer_context_tags(request.raw_query)
                     resolution_sources = sources
                 else:
                     packet = EvidencePacket(
@@ -144,9 +158,40 @@ class QueryEngine:
         if selected_tool == "lookup_character":
             return await self._execute_character_lookup(request, keyword, character_work, warnings)
 
+        return await self._execute_subject_lookup(
+            request, keyword, subject_context_tags, resolution_sources, warnings
+        )
+
+    async def _execute_subject_lookup(
+        self,
+        request: QueryRequest,
+        keyword: str,
+        context_tags: list[str],
+        resolution_sources: list[dict],
+        warnings: list[str],
+    ) -> EvidencePacket:
+        if self._is_galgame_context(context_tags):
+            moegirl_result = await self.moegirl_service.search_subjects(keyword, context_tags=context_tags, limit=5)
+            self.tracer.record(
+                request.request_id,
+                "moegirl_subject_search",
+                {"keyword": keyword, "context_tags": context_tags, "result": moegirl_result},
+            )
+            if moegirl_result.items:
+                return self._build_subject_packet(request, moegirl_result, resolution_sources, warnings)
+
         result = await self.subject_service.search_subjects(keyword, limit=5)
         self.tracer.record(request.request_id, "bangumi_search", {"keyword": keyword, "result": result})
         if not result.items:
+            if self._should_try_moegirl_subject_fallback(context_tags):
+                moegirl_result = await self.moegirl_service.search_subjects(keyword, context_tags=context_tags, limit=5)
+                self.tracer.record(
+                    request.request_id,
+                    "moegirl_subject_fallback",
+                    {"keyword": keyword, "context_tags": context_tags, "result": moegirl_result},
+                )
+                if moegirl_result.items:
+                    return self._build_subject_packet(request, moegirl_result, resolution_sources, warnings)
             packet = EvidencePacket(request_id=request.request_id, status="not_found", warnings=warnings)
             self.tracer.record(request.request_id, "response_sent", packet)
             return packet
@@ -166,6 +211,17 @@ class QueryEngine:
                 except Exception:
                     pass
 
+        packet = self._build_subject_packet(request, result, resolution_sources, warnings)
+        self.tracer.record(request.request_id, "response_sent", packet)
+        return packet
+
+    def _build_subject_packet(
+        self,
+        request: QueryRequest,
+        result,
+        resolution_sources: list[dict],
+        warnings: list[str],
+    ) -> EvidencePacket:
         try:
             if any(item.image is None for item in result.items):
                 warnings.append("image_unavailable")
@@ -212,7 +268,6 @@ class QueryEngine:
                 status="error",
                 warnings=warnings + ["evidence_build_failed"],
             )
-        self.tracer.record(request.request_id, "response_sent", packet)
         return packet
 
     async def _resolve_acg_name(
@@ -262,6 +317,15 @@ class QueryEngine:
             return None, sources
 
         for candidate in candidates_to_verify[:4]:
+            if self._is_galgame_context(context_tags):
+                if await self._verify_moegirl_candidate(request_id, candidate, context_tags):
+                    self.tracer.record(
+                        request_id,
+                        "name_resolution_verified",
+                        {"original_name": extracted_name, "canonical_name": candidate, "source": "moegirl"},
+                    )
+                    return candidate, sources
+
             try:
                 result = await self.subject_service.search_subjects(candidate, limit=3)
             except Exception:
@@ -286,12 +350,87 @@ class QueryEngine:
                 self.tracer.record(
                     request_id,
                     "name_resolution_verified",
-                    {"original_name": extracted_name, "canonical_name": candidate},
+                    {"original_name": extracted_name, "canonical_name": candidate, "source": "bangumi"},
                 )
                 return candidate, sources
 
-        self.tracer.record(request_id, "name_resolution_failed", {"reason": "no_bangumi_match"})
+            if self._should_try_moegirl_subject_fallback(context_tags):
+                if await self._verify_moegirl_candidate(request_id, candidate, context_tags):
+                    self.tracer.record(
+                        request_id,
+                        "name_resolution_verified",
+                        {"original_name": extracted_name, "canonical_name": candidate, "source": "moegirl"},
+                    )
+                    return candidate, sources
+
+        self.tracer.record(request_id, "name_resolution_failed", {"reason": "no_verified_match"})
         return None, sources
+
+    async def _verify_moegirl_candidate(
+        self, request_id: str, candidate: str, context_tags: list[str]
+    ) -> bool:
+        try:
+            result = await self.moegirl_service.search_subjects(candidate, context_tags=context_tags, limit=1)
+        except Exception:
+            self.tracer.record(
+                request_id,
+                "moegirl_verification_error",
+                {"candidate": candidate, "reason": "moegirl_api_error"},
+            )
+            return False
+        self.tracer.record(
+            request_id,
+            "moegirl_verification",
+            {
+                "candidate": candidate,
+                "moegirl_matches": [
+                    {"id": item.id, "name": item.name, "name_cn": item.name_cn}
+                    for item in (result.items or [])[:1]
+                ],
+            },
+        )
+        return bool(result.items)
+
+    @staticmethod
+    def _context_tags_from_args(arguments: dict) -> list[str]:
+        context = (
+            arguments.get("context_tags")
+            or arguments.get("context")
+            or arguments.get("tags")
+            or arguments.get("context_tag")
+            or []
+        )
+        tags = context if isinstance(context, list) else [context]
+        return [str(tag) for tag in tags if tag]
+
+    @staticmethod
+    def _infer_context_tags(text: str) -> list[str]:
+        tags: list[str] = []
+        lowered = text.lower()
+        if any(keyword in lowered for keyword in ("galgame", "gal game", "视觉小说")) or "gal" in lowered:
+            tags.append("Galgame")
+        if any(keyword in text for keyword in ("动画", "番剧", "动漫", "这个番", "新番")):
+            tags.append("动画")
+        if "角色" in text:
+            tags.append("角色")
+        if "漫画" in text:
+            tags.append("漫画")
+        if "轻小说" in text:
+            tags.append("轻小说")
+        if "游戏" in text and "Galgame" not in tags:
+            tags.append("游戏")
+        return tags
+
+    @staticmethod
+    def _is_galgame_context(context_tags: list[str]) -> bool:
+        return any(str(tag).lower() in {"galgame", "gal", "视觉小说", "visual novel", "vn"} for tag in context_tags)
+
+    @staticmethod
+    def _is_anime_context(context_tags: list[str]) -> bool:
+        return any(str(tag) in {"动画", "番剧", "动漫"} for tag in context_tags)
+
+    def _should_try_moegirl_subject_fallback(self, context_tags: list[str]) -> bool:
+        return self._is_anime_context(context_tags)
 
     @staticmethod
     def _looks_like_acg(text: str) -> bool:
@@ -310,6 +449,17 @@ class QueryEngine:
         work_name: str | None,
         warnings: list[str],
     ) -> EvidencePacket:
+        moegirl_result = await self.moegirl_service.search_characters(character_name, work_name=work_name, limit=5)
+        self.tracer.record(
+            request.request_id,
+            "moegirl_character_search",
+            {"keyword": character_name, "work": work_name, "result": moegirl_result},
+        )
+        if moegirl_result.items:
+            packet = self._build_character_packet(request, moegirl_result, work_name, warnings)
+            self.tracer.record(request.request_id, "response_sent", packet)
+            return packet
+
         keyword = " ".join(part for part in (character_name, work_name) if part)
         result = await self.character_service.search_characters(keyword, limit=5)
         self.tracer.record(request.request_id, "bangumi_character_search", {"keyword": keyword, "result": result})
@@ -335,6 +485,17 @@ class QueryEngine:
 
         if any(item.image is None for item in result.items):
             warnings.append("image_unavailable")
+        packet = self._build_character_packet(request, result, work_name, warnings)
+        self.tracer.record(request.request_id, "response_sent", packet)
+        return packet
+
+    def _build_character_packet(
+        self,
+        request: QueryRequest,
+        result,
+        work_name: str | None,
+        warnings: list[str],
+    ) -> EvidencePacket:
         evidence = [
             EvidenceItem(
                 kind="character_candidate",
@@ -372,7 +533,6 @@ class QueryEngine:
             if ambiguous
             else [],
         )
-        self.tracer.record(request.request_id, "response_sent", packet)
         return packet
 
     async def aclose(self) -> None:
@@ -380,6 +540,9 @@ class QueryEngine:
         await self.subject_service.client.aclose()
         await self.character_service.client.aclose()
         await self.character_service.moegirl_client.aclose()
+        await self.moegirl_service.client.aclose()
         await self.subject_service.image_cache.aclose()
         if self.character_service.image_cache is not self.subject_service.image_cache:
             await self.character_service.image_cache.aclose()
+        if self.moegirl_service.image_cache is not self.subject_service.image_cache:
+            await self.moegirl_service.image_cache.aclose()
