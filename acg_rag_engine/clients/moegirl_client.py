@@ -116,6 +116,35 @@ class MoeGirlClient:
         except (httpx.HTTPError, ValueError):
             return None
 
+    async def search_pages(self, keyword: str, limit: int = 5) -> list[str]:
+        """Return likely page titles for a MediaWiki search query."""
+        try:
+            response = await self._client.get(
+                self.api_url,
+                params={
+                    "action": "query",
+                    "list": "search",
+                    "srsearch": keyword,
+                    "srlimit": str(limit),
+                    "format": "json",
+                    "formatversion": "2",
+                },
+            )
+            response.raise_for_status()
+            payload: dict[str, Any] = response.json()
+            query = payload.get("query", {})
+            results = query.get("search", []) if isinstance(query, dict) else []
+            if not isinstance(results, list):
+                return []
+            titles: list[str] = []
+            for result in results:
+                title = result.get("title") if isinstance(result, dict) else None
+                if isinstance(title, str) and title:
+                    titles.append(title)
+            return titles
+        except (httpx.HTTPError, ValueError):
+            return []
+
     async def aclose(self) -> None:
         if self._owns_client:
             await self._client.aclose()

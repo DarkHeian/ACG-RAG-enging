@@ -17,6 +17,8 @@ class ImageAsset(BaseModel):
     asset_id: str
     url: str
     source_url: str
+    confidence: float = Field(default=1.0, ge=0.0, le=1.0)
+    reason: str = "unknown"
 
 
 class SubjectSummary(BaseModel):

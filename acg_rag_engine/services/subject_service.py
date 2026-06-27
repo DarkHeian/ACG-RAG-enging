@@ -7,6 +7,7 @@ from acg_rag_engine.schemas.bangumi import SearchResult, SourceMeta, SubjectSumm
 from acg_rag_engine.storage import SQLiteStore
 
 from .image_cache import ImageCache
+from .image_selector import ImageSelector
 
 
 class SubjectService:
@@ -20,10 +21,13 @@ class SubjectService:
         self.store = store or SQLiteStore()
         self.image_cache = image_cache or ImageCache()
 
-    async def get_subject(self, subject_id: int) -> SubjectSummary:
+    async def get_subject(self, subject_id: int, refresh_missing_image: bool = False) -> SubjectSummary:
         cached = self.store.get_subject(subject_id)
-        if cached is not None and cached.image is not None:
-            return await self._refresh_image(cached)
+        if cached is not None:
+            if cached.image is not None:
+                return await self._refresh_image(cached)
+            if not refresh_missing_image:
+                return cached
         # Cache miss or cached without image (search API may omit images):
         # fetch full detail from Bangumi which always includes images.
         raw = await self.client.get_subject(subject_id)
@@ -63,12 +67,16 @@ class SubjectService:
         )
         source_url = self._image_source(raw)
         if source_url:
-            subject.image = await self.image_cache.ensure(ImageCache.asset_id("subject", subject.id), source_url)
+            subject.image = ImageSelector.bangumi_subject(
+                await self.image_cache.ensure(ImageCache.asset_id("subject", subject.id), source_url)
+            )
         return subject
 
     async def _refresh_image(self, subject: SubjectSummary) -> SubjectSummary:
         if subject.image:
-            subject.image = await self.image_cache.ensure(subject.image.asset_id, subject.image.source_url)
+            subject.image = ImageSelector.bangumi_subject(
+                await self.image_cache.ensure(subject.image.asset_id, subject.image.source_url)
+            )
             self.store.save_subject(subject)
         return subject
 

@@ -6,7 +6,7 @@
 
 - 通过 `.env` 安全读取 Bangumi Access Token。
 - 查询条目、搜索条目、查询角色的基础服务分层。
-- 萌娘百科精确页查询：Galgame/视觉小说优先萌百、Bangumi 兜底；动画/番剧优先 Bangumi、萌百兜底；角色查询优先萌百、Bangumi 兜底。
+- 萌娘百科精确页查询：Galgame/视觉小说优先萌百、Bangumi 兜底；动画/番剧优先 Bangumi、萌百兜底；角色查询只有在“作品名 + 角色名”可验证时才使用萌百，否则回到 Bangumi。
 - 使用 SQLite 缓存已查询/搜索到的条目和角色；同一 ID 的后续查询优先命中本地缓存。
 - 将 Bangumi 的封面、角色图下载到项目内 `data/images/`，通过私有 `/images/{asset_id}` 路径返回。
 - 为人物、条目角色/制作人员查询保留客户端方法。
@@ -43,11 +43,16 @@ D:\\Codex\\venvs\\acg-rag-engine\\Scripts\\uvicorn.exe acg_rag_engine.main:app -
 
 ## 私有图片缓存
 
-条目与角色的 Bangumi 图片会下载到项目相对路径 `./data/images/`；角色没有可用 Bangumi 图片时，
-会查询萌娘百科条目首图作为兜底。萌娘百科作为证据源命中时，其首图也会进入同一图片缓存。
+条目与角色的 Bangumi 图片会下载到项目相对路径 `./data/images/`。萌娘百科作为证据源命中时，
+其首图也会进入同一图片缓存，但角色图必须先通过“作品名 + 角色名”页面验证：只给角色名时不会
+用萌娘百科裸查首图兜底，避免同名角色、消歧义页、列表页或错误代表图被 bot 发出去。
 `image.url` 和证据包中的 `image_url` 都是本服务的
 `/images/{asset_id}` 路径，而非上游外链。每次访问会刷新最后访问时间；服务启动后每 24 小时
 清理一次超过 24 小时未访问的图片。
+
+证据包会同时返回 `image_confidence` 与 `image_reason`。低置信度图片不会返回 `image_url`，
+而是保留文字证据并给出 `image_unavailable` / 后续可扩展的低置信度 warning；上层 bot 应按
+“有 `image_url` 才发图”的规则处理。
 
 可在 `.env` 中调整以下项目内缓存设置：
 

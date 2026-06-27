@@ -128,11 +128,10 @@ def test_sqlite_persists_local_image_reference(tmp_path) -> None:
     assert cached.image.url == "/images/bangumi-subject-7"
 
 
-def test_character_service_uses_moegirl_when_bangumi_has_no_image(tmp_path) -> None:
+def test_character_service_does_not_use_bare_moegirl_fallback_when_bangumi_has_no_image(tmp_path) -> None:
     class FallbackMoeGirlClient:
         async def get_lead_image(self, title: str) -> str | None:
-            assert title == "丛雨"
-            return "https://images.example/moegirl.png"
+            raise AssertionError("bare character names must not be used for Moegirl image fallback")
 
     class FakeImageCache:
         async def ensure(self, asset_id: str, source_url: str) -> ImageAsset:
@@ -148,8 +147,6 @@ def test_character_service_uses_moegirl_when_bangumi_has_no_image(tmp_path) -> N
         )
         character = await service.get_character(2)
 
-        assert character.image is not None
-        assert character.image.asset_id == "moegirl-character-2"
-        assert character.image.source_url == "https://images.example/moegirl.png"
+        assert character.image is None
 
     asyncio.run(run())

@@ -7,6 +7,7 @@ from acg_rag_engine.schemas.bangumi import CharacterSearchResult, CharacterSumma
 from acg_rag_engine.storage import SQLiteStore
 
 from .image_cache import ImageCache
+from .image_selector import ImageSelector
 
 
 class CharacterService:
@@ -22,10 +23,13 @@ class CharacterService:
         self.image_cache = image_cache or ImageCache()
         self.moegirl_client = moegirl_client or MoeGirlClient()
 
-    async def get_character(self, character_id: int) -> CharacterSummary:
+    async def get_character(self, character_id: int, refresh_missing_image: bool = False) -> CharacterSummary:
         cached = self.store.get_character(character_id)
-        if cached is not None and cached.image is not None:
-            return await self._refresh_image(cached)
+        if cached is not None:
+            if cached.image is not None:
+                return await self._refresh_image(cached)
+            if not refresh_missing_image:
+                return cached
         # Cache miss or cached without image (search API may omit images):
         # fetch full detail from Bangumi which always includes images.
         raw = await self.client.get_character(character_id)
@@ -54,24 +58,16 @@ class CharacterService:
         )
         source_url = self._image_source(raw)
         if source_url:
-            character.image = await self.image_cache.ensure(ImageCache.asset_id("character", character.id), source_url)
-        if character.image is None:
-            fallback_url = await self.moegirl_client.get_lead_image(character.name_cn or character.name)
-            if fallback_url:
-                character.image = await self.image_cache.ensure(
-                    f"moegirl-character-{character.id}", fallback_url
-                )
+            character.image = ImageSelector.bangumi_character(
+                await self.image_cache.ensure(ImageCache.asset_id("character", character.id), source_url)
+            )
         return character
 
     async def _refresh_image(self, character: CharacterSummary) -> CharacterSummary:
         if character.image:
-            character.image = await self.image_cache.ensure(character.image.asset_id, character.image.source_url)
-        if character.image is None:
-            fallback_url = await self.moegirl_client.get_lead_image(character.name_cn or character.name)
-            if fallback_url:
-                character.image = await self.image_cache.ensure(
-                    f"moegirl-character-{character.id}", fallback_url
-                )
+            character.image = ImageSelector.bangumi_character(
+                await self.image_cache.ensure(character.image.asset_id, character.image.source_url)
+            )
         self.store.save_character(character)
         return character
 

@@ -1,7 +1,15 @@
 import asyncio
 
 from acg_rag_engine.planner import PlannerAction, QueryPlan
-from acg_rag_engine.schemas import CharacterSearchResult, CharacterSummary, QueryRequest, SearchResult, SourceMeta, SubjectSummary
+from acg_rag_engine.schemas import (
+    CharacterSearchResult,
+    CharacterSummary,
+    ImageAsset,
+    QueryRequest,
+    SearchResult,
+    SourceMeta,
+    SubjectSummary,
+)
 from acg_rag_engine.services import QueryEngine
 
 
@@ -85,6 +93,7 @@ def test_query_engine_requests_clarification_for_ambiguous_character() -> None:
         assert packet.status == "needs_clarification"
         assert len(packet.clarification_candidates) == 2
         assert packet.evidence[0].kind == "character_candidate"
+        assert "image_low_confidence" in packet.warnings
 
     asyncio.run(run())
 
@@ -234,5 +243,49 @@ def test_query_engine_uses_moegirl_first_for_character() -> None:
         assert packet.status == "ok"
         assert packet.evidence[0].kind == "character_candidate"
         assert packet.evidence[0].source.source == "moegirl"
+
+    asyncio.run(run())
+
+
+def test_query_engine_exposes_image_confidence_and_reason() -> None:
+    class CharacterWithImageService:
+        async def search_characters(self, keyword: str, limit: int = 10) -> CharacterSearchResult:
+            return CharacterSearchResult(
+                items=[
+                    CharacterSummary(
+                        id=9,
+                        name="Murasame",
+                        image=ImageAsset(
+                            asset_id="bangumi-character-9",
+                            url="/images/bangumi-character-9",
+                            source_url="https://images.example/murasame.jpg",
+                            confidence=0.9,
+                            reason="bangumi_character_image",
+                        ),
+                        source=SourceMeta(source_id=9),
+                    )
+                ]
+            )
+
+    class CharacterPlannerWithImage:
+        async def create_plan(self, user_text: str, enabled_tools: list[str]) -> QueryPlan:
+            return QueryPlan(
+                is_acg_query=True,
+                actions=[PlannerAction(tool="lookup_character", arguments={"name": "Murasame"})],
+            )
+
+    async def run() -> None:
+        engine = QueryEngine(
+            subject_service=FakeSubjectService(),  # type: ignore[arg-type]
+            character_service=CharacterWithImageService(),  # type: ignore[arg-type]
+            moegirl_service=EmptyMoeGirlService(),  # type: ignore[arg-type]
+            planner=CharacterPlannerWithImage(),
+        )
+        packet = await engine.execute(QueryRequest(request_id="character-image", raw_query="Murasame"))
+
+        facts = packet.evidence[0].facts
+        assert facts["image_url"] == "/images/bangumi-character-9"
+        assert facts["image_confidence"] == 0.9
+        assert facts["image_reason"] == "bangumi_character_image"
 
     asyncio.run(run())

@@ -69,3 +69,32 @@ def test_moegirl_client_reads_exact_redirect_page() -> None:
         await client.aclose()
 
     asyncio.run(run())
+
+
+def test_moegirl_client_searches_page_titles() -> None:
+    async def run() -> None:
+        async def handler(request: httpx.Request) -> httpx.Response:
+            assert request.url.path == "/api.php"
+            assert request.url.params["list"] == "search"
+            assert request.url.params["srsearch"] == "Senren Banka Murasame"
+            return httpx.Response(
+                200,
+                json={
+                    "query": {
+                        "search": [
+                            {"title": "Only Character"},
+                            {"title": "Verified Character"},
+                        ]
+                    }
+                },
+            )
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        moegirl = MoeGirlClient(client=client)
+        assert await moegirl.search_pages("Senren Banka Murasame") == [
+            "Only Character",
+            "Verified Character",
+        ]
+        await client.aclose()
+
+    asyncio.run(run())

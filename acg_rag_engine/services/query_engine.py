@@ -200,7 +200,7 @@ class QueryEngine:
         for item in result.items:
             if item.image is None:
                 try:
-                    detail = await self.subject_service.get_subject(item.id)
+                    detail = await self.subject_service.get_subject(item.id, refresh_missing_image=True)
                     if detail.image:
                         item.image = detail.image
                         self.tracer.record(
@@ -223,7 +223,7 @@ class QueryEngine:
         warnings: list[str],
     ) -> EvidencePacket:
         try:
-            if any(item.image is None for item in result.items):
+            if any(item.image is None for item in result.items) and "image_unavailable" not in warnings:
                 warnings.append("image_unavailable")
             evidence = [
                 EvidenceItem(
@@ -238,6 +238,8 @@ class QueryEngine:
                         "rank": item.rank,
                         "tags": item.tags,
                         "image_url": item.image.url if item.image else None,
+                        "image_confidence": item.image.confidence if item.image else None,
+                        "image_reason": item.image.reason if item.image else None,
                     },
                     content_excerpt=item.summary[:2000] if item.summary else None,
                     is_truncated=bool(item.summary and len(item.summary) > 2000),
@@ -528,7 +530,7 @@ class QueryEngine:
         for item in result.items:
             if item.image is None:
                 try:
-                    detail = await self.character_service.get_character(item.id)
+                    detail = await self.character_service.get_character(item.id, refresh_missing_image=True)
                     if detail.image:
                         item.image = detail.image
                         self.tracer.record(
@@ -541,6 +543,8 @@ class QueryEngine:
 
         if any(item.image is None for item in result.items):
             warnings.append("image_unavailable")
+            if not work_name and "image_low_confidence" not in warnings:
+                warnings.append("image_low_confidence")
         packet = self._build_character_packet(request, result, work_name, warnings)
         self.tracer.record(request.request_id, "response_sent", packet)
         return packet
@@ -563,6 +567,8 @@ class QueryEngine:
                     "type": item.type,
                     "tags": item.tags,
                     "image_url": item.image.url if item.image else None,
+                    "image_confidence": item.image.confidence if item.image else None,
+                    "image_reason": item.image.reason if item.image else None,
                 },
                 content_excerpt=item.summary[:2000] if item.summary else None,
                 is_truncated=bool(item.summary and len(item.summary) > 2000),
@@ -572,6 +578,8 @@ class QueryEngine:
             for item in result.items
         ]
         ambiguous = len(result.items) > 1 and not work_name
+        if any(item.image is None for item in result.items) and "image_unavailable" not in warnings:
+            warnings.append("image_unavailable")
         packet = EvidencePacket(
             request_id=request.request_id,
             status="needs_clarification" if ambiguous else "ok",
@@ -583,6 +591,8 @@ class QueryEngine:
                     "name": item.name,
                     "name_cn": item.name_cn,
                     "image_url": item.image.url if item.image else None,
+                    "image_confidence": item.image.confidence if item.image else None,
+                    "image_reason": item.image.reason if item.image else None,
                 }
                 for item in result.items
             ]
