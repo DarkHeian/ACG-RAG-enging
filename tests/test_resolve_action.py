@@ -32,7 +32,7 @@ class SubjectServiceSpy:
     def __init__(self, expected_keyword: str = "恋人不行") -> None:
         self.expected_keyword = expected_keyword
 
-    async def search_subjects(self, keyword: str, limit: int = 10, save_results: bool = True) -> SearchResult:
+    async def search_subjects(self, keyword: str, limit: int = 10, save_results: bool = True, skip_images: bool = False) -> SearchResult:
         assert keyword == self.expected_keyword, f"Expected {self.expected_keyword}, got {keyword}"
         return SearchResult(
             items=[SubjectSummary(id=1, name=keyword, source=SourceMeta(source_id=1))]
@@ -110,7 +110,7 @@ def test_lookup_action_accepts_title_fallback() -> None:
             )
 
     class TitleSubjectService(SubjectServiceSpy):
-            async def search_subjects(self, keyword: str, limit: int = 10, save_results: bool = True) -> SearchResult:
+            async def search_subjects(self, keyword: str, limit: int = 10, save_results: bool = True, skip_images: bool = False) -> SearchResult:
                 assert keyword == "利群与青岛", f"Expected 利群与青岛, got {keyword}"
                 return SearchResult(
                     items=[SubjectSummary(id=1, name=keyword, source=SourceMeta(source_id=1))]
@@ -143,7 +143,7 @@ def test_resolve_action_rejects_unresolved_galgame_nickname_redirect() -> None:
             )
 
     class BangumiMismatch:
-        async def search_subjects(self, keyword: str, limit: int = 10, save_results: bool = True) -> SearchResult:
+        async def search_subjects(self, keyword: str, limit: int = 10, save_results: bool = True, skip_images: bool = False) -> SearchResult:
             assert save_results is False
             assert keyword == "蜜雪冰城"
             return SearchResult(
@@ -227,7 +227,7 @@ def test_resolve_action_uses_moegirl_verification_for_galgame_context() -> None:
             )
 
     class BangumiShouldNotVerifyFirst:
-        async def search_subjects(self, keyword: str, limit: int = 10, save_results: bool = True) -> SearchResult:
+        async def search_subjects(self, keyword: str, limit: int = 10, save_results: bool = True, skip_images: bool = False) -> SearchResult:
             assert save_results is False
             raise AssertionError("Galgame resolution should verify Moegirl before Bangumi fallback")
 

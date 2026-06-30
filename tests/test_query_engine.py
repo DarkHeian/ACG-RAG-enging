@@ -14,7 +14,7 @@ from acg_rag_engine.services import QueryEngine
 
 
 class FakeSubjectService:
-    async def search_subjects(self, keyword: str, limit: int = 10) -> SearchResult:
+    async def search_subjects(self, keyword: str, limit: int = 10, save_results: bool = True, skip_images: bool = False) -> SearchResult:
         assert keyword == "千恋万花"
         assert limit == 5
         return SearchResult(
@@ -60,7 +60,7 @@ def test_query_engine_returns_structured_evidence() -> None:
 
 
 class FakeCharacterService:
-    async def search_characters(self, keyword: str, limit: int = 10) -> CharacterSearchResult:
+    async def search_characters(self, keyword: str, limit: int = 10, skip_images: bool = False) -> CharacterSearchResult:
         assert keyword == "雪菜"
         assert limit == 5
         return CharacterSearchResult(
@@ -112,7 +112,7 @@ def test_query_engine_uses_moegirl_first_for_galgame_context() -> None:
             )
 
     class BangumiShouldNotBeCalled:
-        async def search_subjects(self, keyword: str, limit: int = 10) -> SearchResult:
+        async def search_subjects(self, keyword: str, limit: int = 10, save_results: bool = True, skip_images: bool = False) -> SearchResult:
             raise AssertionError("Bangumi should be fallback only when Moegirl misses")
 
     class MoegirlHit(EmptyMoeGirlService):
@@ -163,7 +163,7 @@ def test_query_engine_falls_back_to_moegirl_for_anime_when_bangumi_misses() -> N
             )
 
     class BangumiMiss:
-        async def search_subjects(self, keyword: str, limit: int = 10) -> SearchResult:
+        async def search_subjects(self, keyword: str, limit: int = 10, save_results: bool = True, skip_images: bool = False) -> SearchResult:
             return SearchResult(items=[], total=0)
 
     class MoegirlFallback(EmptyMoeGirlService):
@@ -201,7 +201,7 @@ def test_query_engine_falls_back_to_moegirl_for_anime_when_bangumi_misses() -> N
 
 def test_query_engine_uses_moegirl_first_for_character() -> None:
     class BangumiCharacterShouldNotBeCalled:
-        async def search_characters(self, keyword: str, limit: int = 10) -> CharacterSearchResult:
+        async def search_characters(self, keyword: str, limit: int = 10, skip_images: bool = False) -> CharacterSearchResult:
             raise AssertionError("Bangumi character lookup should be fallback only when Moegirl misses")
 
     class MoegirlCharacterHit(EmptyMoeGirlService):
@@ -249,7 +249,7 @@ def test_query_engine_uses_moegirl_first_for_character() -> None:
 
 def test_query_engine_exposes_image_confidence_and_reason() -> None:
     class CharacterWithImageService:
-        async def search_characters(self, keyword: str, limit: int = 10) -> CharacterSearchResult:
+        async def search_characters(self, keyword: str, limit: int = 10, skip_images: bool = False) -> CharacterSearchResult:
             return CharacterSearchResult(
                 items=[
                     CharacterSummary(

@@ -50,7 +50,7 @@ class MimoWebSearchClient:
 
         owns_client = self._client is None
         client = self._client or httpx.AsyncClient(
-            base_url=self.settings.mimo_base_url, timeout=httpx.Timeout(30.0)
+            base_url=self.settings.mimo_base_url, timeout=httpx.Timeout(20.0)
         )
         try:
             response = await client.post(

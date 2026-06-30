@@ -37,16 +37,16 @@ class CharacterService:
         self.store.save_character(character)
         return character
 
-    async def search_characters(self, keyword: str, limit: int = 10) -> CharacterSearchResult:
+    async def search_characters(self, keyword: str, limit: int = 10, skip_images: bool = False) -> CharacterSearchResult:
         raw = await self.client.search_characters(keyword, limit=limit)
         items: list[dict[str, Any]] = raw.get("data", []) if isinstance(raw, dict) else raw
         total = raw.get("total") if isinstance(raw, dict) else len(items)
-        summaries = [await self._to_summary(item) for item in items]
+        summaries = [await self._to_summary(item, skip_images=skip_images) for item in items]
         for summary in summaries:
             self.store.save_character(summary)
         return CharacterSearchResult(items=summaries, total=total)
 
-    async def _to_summary(self, raw: dict[str, Any]) -> CharacterSummary:
+    async def _to_summary(self, raw: dict[str, Any], skip_images: bool = False) -> CharacterSummary:
         character = CharacterSummary(
             id=raw["id"],
             name=raw.get("name", ""),
@@ -56,6 +56,8 @@ class CharacterService:
             tags=tag_names(raw.get("tags")),
             source=SourceMeta(source_id=raw["id"], url=f"https://bgm.tv/character/{raw['id']}"),
         )
+        if skip_images:
+            return character
         source_url = self._image_source(raw)
         if source_url:
             character.image = ImageSelector.bangumi_character(

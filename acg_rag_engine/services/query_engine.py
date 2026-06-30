@@ -329,7 +329,7 @@ class QueryEngine:
                     return candidate, sources
 
             try:
-                result = await self.subject_service.search_subjects(candidate, limit=3, save_results=False)
+                result = await self.subject_service.search_subjects(candidate, limit=3, save_results=False, skip_images=True)
             except Exception:
                 self.tracer.record(
                     request_id,
@@ -519,7 +519,7 @@ class QueryEngine:
             return packet
 
         keyword = " ".join(part for part in (character_name, work_name) if part)
-        result = await self.character_service.search_characters(keyword, limit=5)
+        result = await self.character_service.search_characters(keyword, limit=5, skip_images=True)
         self.tracer.record(request.request_id, "bangumi_character_search", {"keyword": keyword, "result": result})
         if not result.items:
             packet = EvidencePacket(request_id=request.request_id, status="not_found", warnings=warnings)

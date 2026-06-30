@@ -41,18 +41,19 @@ class SubjectService:
         type: int | None = None,
         limit: int = 10,
         save_results: bool = True,
+        skip_images: bool = False,
     ) -> SearchResult:
         raw = await self.client.search_subjects(keyword, type=type, limit=limit)
         # The current endpoint returns a list; retain a tolerant branch for future API adapters.
         items: list[dict[str, Any]] = raw.get("data", []) if isinstance(raw, dict) else raw
         total = raw.get("total") if isinstance(raw, dict) else len(items)
-        summaries = [await self._to_summary(item) for item in items]
+        summaries = [await self._to_summary(item, skip_images=skip_images) for item in items]
         if save_results:
             for summary in summaries:
                 self.store.save_subject(summary)
         return SearchResult(items=summaries, total=total)
 
-    async def _to_summary(self, raw: dict[str, Any]) -> SubjectSummary:
+    async def _to_summary(self, raw: dict[str, Any], skip_images: bool = False) -> SubjectSummary:
         rating = raw.get("rating") or {}
         subject = SubjectSummary(
             id=raw["id"],
@@ -65,6 +66,8 @@ class SubjectService:
             tags=tag_names(raw.get("tags")),
             source=SourceMeta(source_id=raw["id"], url=f"https://bgm.tv/subject/{raw['id']}"),
         )
+        if skip_images:
+            return subject
         source_url = self._image_source(raw)
         if source_url:
             subject.image = ImageSelector.bangumi_subject(
