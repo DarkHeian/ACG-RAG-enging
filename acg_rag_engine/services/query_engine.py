@@ -1,5 +1,7 @@
 """Minimal end-to-end natural-language query engine returning evidence, never final prose."""
 
+import base64
+import json
 from typing import Protocol
 
 from acg_rag_engine.config import get_settings
@@ -58,6 +60,12 @@ class QueryEngine:
 
     async def execute(self, request: QueryRequest) -> EvidencePacket:
         self.tracer.record(request.request_id, "request_received", request)
+        if request.clarification_token:
+            clarification_packet = self._try_resolve_clarification(request)
+            if clarification_packet is not None:
+                self.tracer.record(request.request_id, "response_sent", clarification_packet)
+                return clarification_packet
+
         warnings: list[str] = []
         keyword = request.raw_query
         character_work: str | None = None
@@ -312,6 +320,7 @@ class QueryEngine:
                 "canonical_name": item.name,
                 "display_name": item.name_cn or item.name,
                 "work_title": None,
+                "pixiv_tags": [str(tag) for tag in getattr(item, "pixiv_tags", []) or [] if tag],
             }
             for item in result.items
         ]
@@ -320,7 +329,7 @@ class QueryEngine:
             status="needs_clarification",
             evidence=evidence,
             warnings=warnings,
-            clarification_token=self._clarification_token(request.request_id),
+            clarification_token=self._clarification_token(request.request_id, candidates),
             clarification_candidates=candidates,
         )
 
@@ -538,7 +547,18 @@ class QueryEngine:
 
     @staticmethod
     def _title_key(value: str) -> str:
-        return "".join(ch.casefold() for ch in value if ch.isalnum())
+        return "".join(ch.casefold() for ch in value if QueryEngine._is_title_char(ch))
+
+    @staticmethod
+    def _is_title_char(ch: str) -> bool:
+        return (
+            ch.isascii()
+            and ch.isalnum()
+            or "\u3040" <= ch <= "\u30ff"
+            or "\u3400" <= ch <= "\u4dbf"
+            or "\u4e00" <= ch <= "\u9fff"
+            or "\uf900" <= ch <= "\ufaff"
+        )
 
     @staticmethod
     def _resolution_media_context(context_tags: list[str]) -> str:
@@ -736,22 +756,11 @@ class QueryEngine:
             status="needs_clarification" if ambiguous else "ok",
             evidence=evidence,
             warnings=warnings,
-            clarification_token=self._clarification_token(request.request_id) if ambiguous else None,
+            clarification_token=self._clarification_token(request.request_id, self._character_candidates(result.items, work_name))
+            if ambiguous
+            else None,
             clarification_candidates=[
-                {
-                    "entity_kind": "character",
-                    "source_name": item.source.source,
-                    "source_id": item.source.source_id if item.source.source_id is not None else item.id,
-                    "canonical_name": item.name,
-                    "display_name": item.name_cn or item.name,
-                    "work_title": work_name,
-                    "id": item.id,
-                    "name": item.name,
-                    "name_cn": item.name_cn,
-                    "image_url": item.image.url if item.image else None,
-                    "image_confidence": item.image.confidence if item.image else None,
-                    "image_reason": item.image.reason if item.image else None,
-                }
+                self._character_candidate(item, work_name)
                 for item in result.items
             ]
             if ambiguous
@@ -759,9 +768,171 @@ class QueryEngine:
         )
         return packet
 
+    def _try_resolve_clarification(self, request: QueryRequest) -> EvidencePacket | None:
+        candidates = self._decode_clarification_candidates(request.clarification_token or "")
+        if not candidates:
+            return None
+        selected = self._select_clarification_candidate(request.raw_query, candidates)
+        if selected is None:
+            return EvidencePacket(
+                request_id=request.request_id,
+                status="needs_clarification",
+                warnings=["ambiguous_name", "clarification_not_matched"],
+                clarification_token=self._clarification_token(request.request_id, candidates),
+                clarification_candidates=candidates,
+            )
+        return self._build_user_confirmed_packet(request, selected)
+
+    def _build_user_confirmed_packet(self, request: QueryRequest, candidate: dict) -> EvidencePacket:
+        facts = dict(candidate)
+        evidence = [
+            EvidenceItem(
+                kind=f"{candidate.get('entity_kind') or 'entity'}_candidate",
+                title=str(candidate.get("display_name") or candidate.get("canonical_name") or ""),
+                facts=facts,
+                source=SourceMeta(
+                    source=str(candidate.get("source_name") or "manual_clarification"),
+                    source_id=candidate.get("source_id"),
+                ),
+            )
+        ]
+        return EvidencePacket(
+            request_id=request.request_id,
+            status="ok",
+            evidence=evidence,
+            warnings=["user_confirmed_disambiguation"],
+            confirmation_source="user",
+            entity_kind=candidate.get("entity_kind"),
+            canonical_name=candidate.get("canonical_name") or candidate.get("display_name"),
+            work_title=candidate.get("work_title"),
+            pixiv_tags=[str(tag) for tag in candidate.get("pixiv_tags") or [] if tag],
+        )
+
+    @classmethod
+    def _select_clarification_candidate(cls, text: str, candidates: list[dict]) -> dict | None:
+        if len(candidates) == 1:
+            return candidates[0]
+        query_key = cls._title_key(text)
+        scoped = cls._score_clarification_candidates(
+            query_key,
+            candidates,
+            ("work_title", "pixiv_tags"),
+        )
+        if scoped is not None:
+            return scoped
+        return cls._score_clarification_candidates(
+            query_key,
+            candidates,
+            ("display_name", "canonical_name", "name", "name_cn"),
+        )
+
+    @classmethod
+    def _score_clarification_candidates(
+        cls,
+        query_key: str,
+        candidates: list[dict],
+        fields: tuple[str, ...],
+    ) -> dict | None:
+        scored: list[tuple[int, dict]] = []
+        for candidate in candidates:
+            score = 0
+            for field in fields:
+                value = candidate.get(field)
+                if isinstance(value, str):
+                    score = max(score, cls._field_match_score(query_key, cls._title_key(value)))
+                elif isinstance(value, list):
+                    for item in value:
+                        if isinstance(item, str):
+                            score = max(score, cls._field_match_score(query_key, cls._title_key(item)))
+            if score:
+                scored.append((score, candidate))
+        if not scored:
+            return None
+        scored.sort(key=lambda item: item[0], reverse=True)
+        if len(scored) > 1 and scored[0][0] == scored[1][0]:
+            return None
+        return scored[0][1]
+
     @staticmethod
-    def _clarification_token(request_id: str) -> str:
-        return f"clarify:{request_id}"
+    def _field_match_score(query_key: str, field_key: str) -> int:
+        if not query_key or not field_key:
+            return 0
+        if field_key in query_key:
+            return 100 + len(field_key)
+        if query_key in field_key:
+            return 80 + len(query_key)
+        if QueryEngine._is_subsequence(field_key, query_key):
+            return 40 + min(len(field_key), len(query_key))
+        abbreviation = QueryEngine._best_abbreviation_score(query_key, field_key)
+        if abbreviation:
+            return abbreviation
+        return 0
+
+    @staticmethod
+    def _is_subsequence(needle: str, haystack: str) -> bool:
+        cursor = 0
+        for char in haystack:
+            if cursor < len(needle) and needle[cursor] == char:
+                cursor += 1
+        return cursor == len(needle)
+
+    @staticmethod
+    def _best_abbreviation_score(query_key: str, field_key: str) -> int:
+        best = 0
+        max_window = min(6, len(query_key))
+        for length in range(2, max_window + 1):
+            for start in range(0, len(query_key) - length + 1):
+                window = query_key[start : start + length]
+                if QueryEngine._is_subsequence(window, field_key):
+                    best = max(best, 20 + length)
+        return best
+
+    @staticmethod
+    def _decode_clarification_candidates(token: str) -> list[dict]:
+        prefix = "clarify:v1:"
+        if not token.startswith(prefix):
+            return []
+        payload = token.removeprefix(prefix)
+        padding = "=" * (-len(payload) % 4)
+        try:
+            decoded = base64.urlsafe_b64decode(f"{payload}{padding}".encode("ascii")).decode("utf-8")
+            data = json.loads(decoded)
+        except (ValueError, UnicodeDecodeError):
+            return []
+        candidates = data.get("candidates") if isinstance(data, dict) else None
+        return [candidate for candidate in candidates if isinstance(candidate, dict)] if isinstance(candidates, list) else []
+
+    @staticmethod
+    def _clarification_token(request_id: str, candidates: list[dict] | None = None) -> str:
+        payload = {"request_id": request_id, "candidates": candidates or []}
+        encoded = base64.urlsafe_b64encode(
+            json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        ).decode("ascii").rstrip("=")
+        return f"clarify:v1:{encoded}"
+
+    @classmethod
+    def _character_candidates(cls, items: list, work_name: str | None) -> list[dict]:
+        return [cls._character_candidate(item, work_name) for item in items]
+
+    @staticmethod
+    def _character_candidate(item, work_name: str | None) -> dict:
+        item_work = getattr(item, "work_title", None) or work_name
+        pixiv_tags = getattr(item, "pixiv_tags", None) or []
+        return {
+            "entity_kind": "character",
+            "source_name": item.source.source,
+            "source_id": item.source.source_id if item.source.source_id is not None else item.id,
+            "canonical_name": item.name,
+            "display_name": item.name_cn or item.name,
+            "work_title": item_work,
+            "pixiv_tags": [str(tag) for tag in pixiv_tags if tag],
+            "id": item.id,
+            "name": item.name,
+            "name_cn": item.name_cn,
+            "image_url": item.image.url if item.image else None,
+            "image_confidence": item.image.confidence if item.image else None,
+            "image_reason": item.image.reason if item.image else None,
+        }
 
     async def aclose(self) -> None:
         """Release clients when an embedded host unloads the adapter."""

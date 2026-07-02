@@ -117,9 +117,26 @@ dispatcher 应在这些场景强制或优先使用 `acg_lookup`：
 QQbot 侧推荐流程：
 
 1. 向群友追问候选对象。
-2. 群友确认后调用 `POST /preferences/pending` 创建待审批记录。
-3. 向 owner 发送待审批内容。
-4. owner 确认后调用 `POST /preferences/pending/{pending_id}/approve` 写入长期默认偏好。
+2. 群友下一句澄清时，把上一轮 `clarification_token` 继续传给 `acg_lookup`；如果 dispatcher 没显式传，插件 adapter 会在同一会话内复用上一轮 pending token。
+3. 引擎根据上一轮候选解析澄清句，命中后返回 `status=ok`、`confirmation_source=user`、`pixiv_tags` 等临时确认字段。
+4. 普通用户澄清只用于当前对话，不会写入长期偏好。
+5. 需要长期保存时，QQbot 再调用 `POST /preferences/pending` 创建待审批记录。
+6. 向 owner 发送待审批内容。
+7. owner 确认后调用 `POST /preferences/pending/{pending_id}/approve` 写入长期默认偏好。
+
+临时用户确认返回示例：
+
+```json
+{
+  "status": "ok",
+  "warnings": ["user_confirmed_disambiguation"],
+  "confirmation_source": "user",
+  "entity_kind": "character",
+  "canonical_name": "Noir",
+  "work_title": "星空列车与白的旅行",
+  "pixiv_tags": ["星空鉄道とシロの旅", "ノワール"]
+}
+```
 
 HTTP 输入示例：
 

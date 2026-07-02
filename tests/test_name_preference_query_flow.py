@@ -32,8 +32,22 @@ class AmbiguousNovaCharacterService:
         assert keyword == "诺瓦"
         return CharacterSearchResult(
             items=[
-                CharacterSummary(id=1001, name="Nova", name_cn="诺瓦", source=SourceMeta(source_id=1001)),
-                CharacterSummary(id=2002, name="Nova", name_cn="诺瓦", source=SourceMeta(source_id=2002)),
+                CharacterSummary(
+                    id=1001,
+                    name="Noir",
+                    name_cn="诺瓦",
+                    source=SourceMeta(source_id=1001),
+                    work_title="星空列车与白的旅行",
+                    pixiv_tags=["星空鉄道とシロの旅", "ノワール"],
+                ),
+                CharacterSummary(
+                    id=2002,
+                    name="Nova",
+                    name_cn="诺瓦",
+                    source=SourceMeta(source_id=2002),
+                    work_title="其他作品",
+                    pixiv_tags=["Nova"],
+                ),
             ]
         )
 
@@ -94,6 +108,42 @@ def test_query_engine_uses_owner_confirmed_character_preference() -> None:
     asyncio.run(run())
 
 
+def test_query_engine_consumes_clarification_token_for_user_confirmed_character() -> None:
+    async def run() -> None:
+        engine = QueryEngine(
+            subject_service=FakeSubjectService(),  # type: ignore[arg-type]
+            character_service=AmbiguousNovaCharacterService(),  # type: ignore[arg-type]
+            moegirl_service=EmptyMoeGirlService(),  # type: ignore[arg-type]
+            planner=NovaPlanner(),
+            preference_service=NamePreferenceService(store=SQLiteStore("sqlite:///:memory:")),
+        )
+        first_packet = await engine.execute(QueryRequestShim("nova-first", "来点诺瓦的图"))
+        assert first_packet.status == "needs_clarification"
+
+        second_packet = await engine.execute(
+            QueryRequestShim(
+                "nova-second",
+                "是星白里面的诺瓦",
+                clarification_token=first_packet.clarification_token,
+            )
+        )
+
+        assert second_packet.status == "ok"
+        assert "user_confirmed_disambiguation" in second_packet.warnings
+        assert second_packet.confirmation_source == "user"
+        assert second_packet.entity_kind == "character"
+        assert second_packet.canonical_name == "Noir"
+        assert second_packet.work_title == "星空列车与白的旅行"
+        assert second_packet.pixiv_tags == ["星空鉄道とシロの旅", "ノワール"]
+        assert second_packet.clarification_candidates == []
+
+        assert (
+            engine.preference_service.resolve_preference("诺瓦", "character") is None
+        ), "user clarification must not persist without owner approval"
+
+    asyncio.run(run())
+
+
 def test_query_engine_requests_clarification_for_multiple_moegirl_subjects() -> None:
     class GalSubjectPlanner:
         async def create_plan(self, user_text: str, enabled_tools: list[str]) -> QueryPlan:
@@ -139,10 +189,14 @@ def test_query_engine_requests_clarification_for_multiple_moegirl_subjects() -> 
 
 
 class QueryRequestShim:
-    def __init__(self, request_id: str, raw_query: str) -> None:
+    def __init__(self, request_id: str, raw_query: str, clarification_token: str | None = None) -> None:
         from acg_rag_engine.schemas import QueryRequest
 
-        self._request = QueryRequest(request_id=request_id, raw_query=raw_query)
+        self._request = QueryRequest(
+            request_id=request_id,
+            raw_query=raw_query,
+            clarification_token=clarification_token,
+        )
 
     def __getattr__(self, name: str):
         return getattr(self._request, name)

@@ -120,6 +120,75 @@ def test_sanitize_packet_preserves_clarification_contract() -> None:
     }
 
 
+def test_sanitize_packet_preserves_user_confirmation_contract() -> None:
+    packet = _sanitize_packet(
+        {
+            "status": "ok",
+            "evidence": [],
+            "warnings": ["user_confirmed_disambiguation"],
+            "confirmation_source": "user",
+            "entity_kind": "character",
+            "canonical_name": "Noir",
+            "work_title": "星空列车与白的旅行",
+            "pixiv_tags": ["星空鉄道とシロの旅", "ノワール"],
+            "secret": "drop",
+        }
+    )
+
+    assert packet == {
+        "status": "ok",
+        "evidence": [],
+        "warnings": ["user_confirmed_disambiguation"],
+        "confirmation_source": "user",
+        "entity_kind": "character",
+        "canonical_name": "Noir",
+        "work_title": "星空列车与白的旅行",
+        "pixiv_tags": ["星空鉄道とシロの旅", "ノワール"],
+    }
+
+
+def test_plugin_reuses_pending_clarification_token_when_dispatcher_omits_it() -> None:
+    class ClarificationMemoryClient:
+        def __init__(self) -> None:
+            self.calls: list[tuple[str, str | None]] = []
+
+        def query(self, raw_query: str, force_refresh: bool = False, clarification_token=None):
+            self.calls.append((raw_query, clarification_token))
+            if len(self.calls) == 1:
+                return {
+                    "status": "needs_clarification",
+                    "evidence": [],
+                    "warnings": ["ambiguous_name"],
+                    "clarification_token": "opaque-token",
+                    "clarification_candidates": [{"entity_kind": "character"}],
+                }
+            return {
+                "status": "ok",
+                "evidence": [],
+                "warnings": ["user_confirmed_disambiguation"],
+                "confirmation_source": "user",
+                "entity_kind": "character",
+                "canonical_name": "Noir",
+                "work_title": "星空列车与白的旅行",
+                "pixiv_tags": ["星空鉄道とシロの旅", "ノワール"],
+            }
+
+        def resolve_evidence_images(self, packet: dict) -> list[str]:
+            return []
+
+    client = ClarificationMemoryClient()
+    plugin = ACGRagQQBotPlugin(client=client)
+
+    plugin.handle_tool_call(PluginContext(message_text="来点诺瓦的图"), ToolCall("acg_lookup", {"query": "诺瓦"}))
+    result = plugin.handle_tool_call(
+        PluginContext(message_text="是星白里面的诺瓦"),
+        ToolCall("acg_lookup", {"query": "星白 诺瓦"}),
+    )
+
+    assert client.calls == [("诺瓦", None), ("星白 诺瓦", "opaque-token")]
+    assert '"pixiv_tags":["星空鉄道とシロの旅","ノワール"]' in result.lookup_text
+
+
 def test_plugin_client_does_not_resolve_images_before_clarification() -> None:
     client = ACGRagPluginClient(config={"enabled": False})
 

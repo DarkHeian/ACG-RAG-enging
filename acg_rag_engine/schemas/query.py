@@ -37,3 +37,8 @@ class EvidencePacket(BaseModel):
     warnings: list[str] = Field(default_factory=list)
     clarification_token: str | None = Field(default=None, max_length=2048)
     clarification_candidates: list[dict[str, Any]] = Field(default_factory=list)
+    confirmation_source: str | None = None
+    entity_kind: str | None = None
+    canonical_name: str | None = None
+    work_title: str | None = None
+    pixiv_tags: list[str] = Field(default_factory=list)

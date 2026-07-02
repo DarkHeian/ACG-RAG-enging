@@ -332,6 +332,7 @@ class ACGRagQQBotPlugin:
     ) -> None:
         self.config = config or {}
         self._client = client or ACGRagPluginClient(self.config)
+        self._pending_clarifications: dict[str, str] = {}
 
     def manifest(self) -> PluginManifest:
         return PluginManifest(
@@ -390,6 +391,8 @@ class ACGRagQQBotPlugin:
         clarification_token = call.args.get("clarification_token")
         if clarification_token is not None:
             clarification_token = str(clarification_token)
+        else:
+            clarification_token = self._pending_clarifications.get(self._context_key(ctx))
         packet = self._client.query(
             query,
             force_refresh=force_refresh,
@@ -404,6 +407,7 @@ class ACGRagQQBotPlugin:
                 ),
                 reply_rule=_ACG_FAILURE_REPLY_RULE,
             )
+        self._remember_clarification(ctx, packet)
         image_paths = tuple(self._client.resolve_evidence_images(packet))
         return PluginResult(
             lookup_text=format_packet_for_plugin(packet),
@@ -421,6 +425,22 @@ class ACGRagQQBotPlugin:
         if callable(close):
             close()
 
+    def _remember_clarification(self, ctx: PluginContext, packet: dict[str, Any]) -> None:
+        key = self._context_key(ctx)
+        token = packet.get("clarification_token")
+        if packet.get("status") == "needs_clarification" and isinstance(token, str) and token:
+            self._pending_clarifications[key] = token
+            return
+        self._pending_clarifications.pop(key, None)
+
+    @staticmethod
+    def _context_key(ctx: PluginContext) -> str:
+        for key in ("conversation_id", "session_id", "chat_id", "user_id", "group_id", "sender_id"):
+            value = ctx.extra.get(key)
+            if value:
+                return f"{key}:{value}"
+        return "private" if ctx.is_private else "default"
+
 
 def format_packet_for_plugin(packet: dict[str, Any]) -> str:
     allowed = {
@@ -432,6 +452,10 @@ def format_packet_for_plugin(packet: dict[str, Any]) -> str:
         allowed["clarification_token"] = packet.get("clarification_token")
     if packet.get("clarification_candidates"):
         allowed["clarification_candidates"] = packet.get("clarification_candidates", [])
+    for key in ("confirmation_source", "entity_kind", "canonical_name", "work_title", "pixiv_tags"):
+        value = packet.get(key)
+        if value:
+            allowed[key] = value
     serialized = json.dumps(allowed, ensure_ascii=False, separators=(",", ":"))
     return (
         "[ACG query engine evidence packet]\n"
@@ -460,6 +484,13 @@ def _sanitize_packet(data: Any) -> dict[str, Any] | None:
     clarification_candidates = data.get("clarification_candidates")
     if isinstance(clarification_candidates, list) and clarification_candidates:
         packet["clarification_candidates"] = clarification_candidates
+    for key in ("confirmation_source", "entity_kind", "canonical_name", "work_title"):
+        value = data.get(key)
+        if isinstance(value, str) and value:
+            packet[key] = value
+    pixiv_tags = data.get("pixiv_tags")
+    if isinstance(pixiv_tags, list):
+        packet["pixiv_tags"] = [str(tag) for tag in pixiv_tags if tag]
     return packet
 
 
