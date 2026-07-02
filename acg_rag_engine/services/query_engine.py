@@ -904,11 +904,30 @@ class QueryEngine:
 
     @staticmethod
     def _clarification_token(request_id: str, candidates: list[dict] | None = None) -> str:
-        payload = {"request_id": request_id, "candidates": candidates or []}
+        payload = {
+            "request_id": request_id,
+            "candidates": QueryEngine._compact_clarification_candidates(candidates or []),
+        }
         encoded = base64.urlsafe_b64encode(
             json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         ).decode("ascii").rstrip("=")
         return f"clarify:v1:{encoded}"
+
+    @staticmethod
+    def _compact_clarification_candidates(candidates: list[dict]) -> list[dict]:
+        compact: list[dict] = []
+        for candidate in candidates[:5]:
+            item = {
+                "entity_kind": candidate.get("entity_kind"),
+                "source_name": candidate.get("source_name"),
+                "source_id": candidate.get("source_id"),
+                "canonical_name": candidate.get("canonical_name"),
+                "display_name": candidate.get("display_name"),
+                "work_title": candidate.get("work_title"),
+                "pixiv_tags": candidate.get("pixiv_tags") or [],
+            }
+            compact.append({key: value for key, value in item.items() if value not in (None, "", [])})
+        return compact
 
     @classmethod
     def _character_candidates(cls, items: list, work_name: str | None) -> list[dict]:

@@ -1,7 +1,14 @@
 import asyncio
 
 from acg_rag_engine.planner import PlannerAction, QueryPlan
-from acg_rag_engine.schemas import CharacterSearchResult, CharacterSummary, SearchResult, SourceMeta, SubjectSummary
+from acg_rag_engine.schemas import (
+    CharacterSearchResult,
+    CharacterSummary,
+    EvidencePacket,
+    SearchResult,
+    SourceMeta,
+    SubjectSummary,
+)
 from acg_rag_engine.services import QueryEngine
 from acg_rag_engine.services.name_preferences import NamePreferenceService
 from acg_rag_engine.storage import SQLiteStore
@@ -142,6 +149,41 @@ def test_query_engine_consumes_clarification_token_for_user_confirmed_character(
         ), "user clarification must not persist without owner approval"
 
     asyncio.run(run())
+
+
+def test_clarification_token_stays_within_packet_limit_for_verbose_candidates() -> None:
+    candidates = [
+        {
+            "entity_kind": "character",
+            "source_name": "bangumi",
+            "source_id": index,
+            "canonical_name": f"Nova Candidate {index}",
+            "display_name": "诺瓦",
+            "work_title": f"很长很长的作品标题{index} 星空列车与白的旅行",
+            "pixiv_tags": ["星空鉄道とシロの旅", "ノワール", "ノワ"],
+            "id": index,
+            "name": f"Nova Candidate {index}",
+            "name_cn": "诺瓦",
+            "image_url": "/images/" + ("very-long-image-asset-id-" * 12) + str(index),
+            "image_confidence": 0.8,
+            "image_reason": "bangumi_character_image_with_verbose_reason",
+        }
+        for index in range(10)
+    ]
+
+    token = QueryEngine._clarification_token("oversized-token", candidates)
+
+    packet = EvidencePacket(
+        request_id="oversized-token",
+        status="needs_clarification",
+        clarification_token=token,
+        clarification_candidates=candidates,
+    )
+    decoded = QueryEngine._decode_clarification_candidates(packet.clarification_token or "")
+
+    assert len(token) <= 2048
+    assert decoded[0]["work_title"] == "很长很长的作品标题0 星空列车与白的旅行"
+    assert "image_url" not in decoded[0]
 
 
 def test_query_engine_requests_clarification_for_multiple_moegirl_subjects() -> None:
