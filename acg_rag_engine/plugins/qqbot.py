@@ -284,6 +284,8 @@ class ACGRagPluginClient:
         return _sanitize_packet(data)
 
     def resolve_evidence_images(self, packet: dict[str, Any]) -> list[str]:
+        if packet.get("status") == "needs_clarification":
+            return []
         for item in packet.get("evidence", []):
             if not isinstance(item, dict):
                 continue
@@ -426,6 +428,10 @@ def format_packet_for_plugin(packet: dict[str, Any]) -> str:
         "evidence": packet.get("evidence", []),
         "warnings": packet.get("warnings", []),
     }
+    if packet.get("clarification_token"):
+        allowed["clarification_token"] = packet.get("clarification_token")
+    if packet.get("clarification_candidates"):
+        allowed["clarification_candidates"] = packet.get("clarification_candidates", [])
     serialized = json.dumps(allowed, ensure_ascii=False, separators=(",", ":"))
     return (
         "[ACG query engine evidence packet]\n"
@@ -448,6 +454,12 @@ def _sanitize_packet(data: Any) -> dict[str, Any] | None:
         return None
     if not isinstance(packet["evidence"], list) or not isinstance(packet["warnings"], list):
         return None
+    clarification_token = data.get("clarification_token")
+    if isinstance(clarification_token, str) and clarification_token:
+        packet["clarification_token"] = clarification_token
+    clarification_candidates = data.get("clarification_candidates")
+    if isinstance(clarification_candidates, list) and clarification_candidates:
+        packet["clarification_candidates"] = clarification_candidates
     return packet
 
 

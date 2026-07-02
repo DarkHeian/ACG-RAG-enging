@@ -35,4 +35,5 @@ class EvidencePacket(BaseModel):
     status: QueryStatus
     evidence: list[EvidenceItem] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
+    clarification_token: str | None = Field(default=None, max_length=2048)
     clarification_candidates: list[dict[str, Any]] = Field(default_factory=list)

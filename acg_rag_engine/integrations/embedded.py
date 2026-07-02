@@ -2,6 +2,7 @@
 
 import asyncio
 from collections.abc import Callable
+from typing import Any
 from uuid import uuid4
 
 from acg_rag_engine.schemas import EvidencePacket, QueryRequest
@@ -38,6 +39,29 @@ class EmbeddedEngineAdapter:
                 clarification_token=clarification_token,
             )
         )
+
+    async def create_pending_preference(
+        self,
+        alias_text: str,
+        selected_candidate: dict[str, Any],
+        *,
+        requested_by: str,
+    ) -> dict[str, Any]:
+        engine = await self._ensure_engine()
+        pending = engine.preference_service.create_pending_preference(
+            alias_text,
+            selected_candidate,
+            requested_by=requested_by,
+        )
+        return pending.model_dump(mode="json")
+
+    async def approve_pending_preference(self, pending_id: str, *, approved_by_owner: str) -> dict[str, Any]:
+        engine = await self._ensure_engine()
+        preference = engine.preference_service.approve_pending_preference(
+            pending_id,
+            approved_by_owner=approved_by_owner,
+        )
+        return preference.model_dump(mode="json")
 
     async def aclose(self) -> None:
         if self._engine is not None:

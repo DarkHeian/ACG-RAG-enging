@@ -1,16 +1,24 @@
 """Thin HTTP routes. Keep platform-specific behavior out of services and clients."""
 
-from typing import Annotated
+from typing import Annotated, Any
 
 import httpx
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field
 
 from acg_rag_engine.config import get_settings
 from acg_rag_engine.core import RateLimitExceeded, RequestDeduplicator, SlidingWindowRateLimiter
-from acg_rag_engine.schemas import EvidencePacket, QueryRequest
+from acg_rag_engine.schemas import EvidencePacket, NamePreference, PendingNamePreference, QueryRequest
 from acg_rag_engine.clients import MoeGirlClient
-from acg_rag_engine.services import CharacterService, ImageCache, MoeGirlService, QueryEngine, SubjectService
+from acg_rag_engine.services import (
+    CharacterService,
+    ImageCache,
+    MoeGirlService,
+    NamePreferenceService,
+    QueryEngine,
+    SubjectService,
+)
 
 
 router = APIRouter()
@@ -19,16 +27,30 @@ _moegirl_client = MoeGirlClient()
 _subject_service = SubjectService(image_cache=_image_cache)
 _character_service = CharacterService(image_cache=_image_cache, moegirl_client=_moegirl_client)
 _moegirl_service = MoeGirlService(client=_moegirl_client, image_cache=_image_cache)
+_preference_service = NamePreferenceService()
 _query_engine = QueryEngine(
     subject_service=_subject_service,
     character_service=_character_service,
     moegirl_service=_moegirl_service,
+    preference_service=_preference_service,
 )
 _rate_limiter = SlidingWindowRateLimiter(limit=get_settings().query_rate_limit_per_minute)
 _request_deduplicator = RequestDeduplicator()
 
 
+class PendingPreferenceRequest(BaseModel):
+    alias_text: str = Field(min_length=1, max_length=200)
+    selected_candidate: dict[str, Any] = Field(default_factory=dict)
+    requested_by: str = Field(min_length=1, max_length=128)
+
+
+class ApprovePreferenceRequest(BaseModel):
+    approved_by_owner: str = Field(min_length=1, max_length=128)
+
+
 def _translate_error(error: Exception) -> HTTPException:
+    if isinstance(error, ValueError):
+        return HTTPException(status_code=400, detail=str(error))
     if isinstance(error, RuntimeError):
         return HTTPException(status_code=503, detail=str(error))
     if isinstance(error, httpx.HTTPStatusError):
@@ -69,6 +91,40 @@ async def health() -> dict[str, str]:
 async def query(request: QueryRequest) -> EvidencePacket:
     try:
         return await _request_deduplicator.run(request.request_id, lambda: _query_engine.execute(request))
+    except Exception as error:
+        raise _translate_error(error) from error
+
+
+@router.post(
+    "/preferences/pending",
+    response_model=PendingNamePreference,
+    dependencies=[Depends(enforce_rate_limit), Depends(enforce_engine_auth)],
+)
+async def create_pending_preference(request: PendingPreferenceRequest) -> PendingNamePreference:
+    try:
+        return _preference_service.create_pending_preference(
+            request.alias_text,
+            request.selected_candidate,
+            requested_by=request.requested_by,
+        )
+    except Exception as error:
+        raise _translate_error(error) from error
+
+
+@router.post(
+    "/preferences/pending/{pending_id}/approve",
+    response_model=NamePreference,
+    dependencies=[Depends(enforce_rate_limit), Depends(enforce_engine_auth)],
+)
+async def approve_pending_preference(
+    pending_id: str,
+    request: ApprovePreferenceRequest,
+) -> NamePreference:
+    try:
+        return _preference_service.approve_pending_preference(
+            pending_id,
+            approved_by_owner=request.approved_by_owner,
+        )
     except Exception as error:
         raise _translate_error(error) from error
 

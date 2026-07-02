@@ -7,10 +7,18 @@ from acg_rag_engine.clients.mimo_web_search import MimoWebResolution, MimoWebSea
 from acg_rag_engine.core import DebugTracer
 from acg_rag_engine.planner import DeepSeekPlannerClient, MimoPlannerClient, PlannerRouter
 from acg_rag_engine.planner.clients import PlannerConfigurationError
-from acg_rag_engine.schemas import EvidenceItem, EvidencePacket, QueryRequest, SourceMeta
+from acg_rag_engine.schemas import (
+    CharacterSearchResult,
+    EvidenceItem,
+    EvidencePacket,
+    QueryRequest,
+    SearchResult,
+    SourceMeta,
+)
 
 from .character_service import CharacterService
 from .moegirl_service import MoeGirlService
+from .name_preferences import NamePreferenceService
 from .subject_service import SubjectService
 
 
@@ -32,6 +40,7 @@ class QueryEngine:
         moegirl_service: MoeGirlService | None = None,
         planner: QueryPlanner | None = None,
         web_resolver: WebNameResolver | None = None,
+        preference_service: NamePreferenceService | None = None,
         tracer: DebugTracer | None = None,
     ) -> None:
         self.subject_service = subject_service or SubjectService()
@@ -44,6 +53,7 @@ class QueryEngine:
             [MimoPlannerClient(settings), DeepSeekPlannerClient(settings)], settings.planner_max_retries
         )
         self.web_resolver = web_resolver or MimoWebSearchClient(settings)
+        self.preference_service = preference_service or NamePreferenceService()
         self.tracer = tracer or DebugTracer(settings.debug_trace_enabled, settings.debug_trace_path)
 
     async def execute(self, request: QueryRequest) -> EvidencePacket:
@@ -170,6 +180,19 @@ class QueryEngine:
         resolution_sources: list[dict],
         warnings: list[str],
     ) -> EvidencePacket:
+        preference = self.preference_service.resolve_preference(keyword, "subject", context_tags)
+        if preference is not None:
+            if "manual_preference_hit" not in warnings:
+                warnings.append("manual_preference_hit")
+            self.tracer.record(
+                request.request_id,
+                "name_preference_hit",
+                {"alias": keyword, "entity_kind": "subject", "source_id": preference.source_id},
+            )
+            packet = await self._subject_packet_from_preference(request, preference, resolution_sources, warnings)
+            self.tracer.record(request.request_id, "response_sent", packet)
+            return packet
+
         if self._is_galgame_context(context_tags):
             moegirl_result = await self.moegirl_service.search_subjects(keyword, context_tags=context_tags, limit=5)
             self.tracer.record(
@@ -178,6 +201,10 @@ class QueryEngine:
                 {"keyword": keyword, "context_tags": context_tags, "result": moegirl_result},
             )
             if moegirl_result.items:
+                if len(moegirl_result.items) > 1:
+                    packet = self._build_ambiguous_subject_packet(request, moegirl_result, warnings)
+                    self.tracer.record(request.request_id, "response_sent", packet)
+                    return packet
                 return self._build_subject_packet(request, moegirl_result, resolution_sources, warnings)
 
         result = await self.subject_service.search_subjects(keyword, limit=5)
@@ -191,8 +218,17 @@ class QueryEngine:
                     {"keyword": keyword, "context_tags": context_tags, "result": moegirl_result},
                 )
                 if moegirl_result.items:
+                    if len(moegirl_result.items) > 1:
+                        packet = self._build_ambiguous_subject_packet(request, moegirl_result, warnings)
+                        self.tracer.record(request.request_id, "response_sent", packet)
+                        return packet
                     return self._build_subject_packet(request, moegirl_result, resolution_sources, warnings)
             packet = EvidencePacket(request_id=request.request_id, status="not_found", warnings=warnings)
+            self.tracer.record(request.request_id, "response_sent", packet)
+            return packet
+
+        if len(result.items) > 1:
+            packet = self._build_ambiguous_subject_packet(request, result, warnings)
             self.tracer.record(request.request_id, "response_sent", packet)
             return packet
 
@@ -214,6 +250,79 @@ class QueryEngine:
         packet = self._build_subject_packet(request, result, resolution_sources, warnings)
         self.tracer.record(request.request_id, "response_sent", packet)
         return packet
+
+    async def _subject_packet_from_preference(
+        self,
+        request: QueryRequest,
+        preference,
+        resolution_sources: list[dict],
+        warnings: list[str],
+    ) -> EvidencePacket:
+        if preference.source_name == "bangumi":
+            subject = await self.subject_service.get_subject(int(preference.source_id), refresh_missing_image=True)
+            return self._build_subject_packet(
+                request,
+                SearchResult(items=[subject], total=1),
+                resolution_sources,
+                warnings,
+            )
+        result = await self.moegirl_service.search_subjects(
+            preference.canonical_name,
+            context_tags=[],
+            limit=1,
+        )
+        return self._build_subject_packet(request, result, resolution_sources, warnings)
+
+    def _build_ambiguous_subject_packet(
+        self,
+        request: QueryRequest,
+        result,
+        warnings: list[str],
+    ) -> EvidencePacket:
+        if "ambiguous_name" not in warnings:
+            warnings.append("ambiguous_name")
+        evidence = [
+            EvidenceItem(
+                kind="subject_candidate",
+                title=item.name_cn or item.name,
+                facts={
+                    "id": item.id,
+                    "name": item.name,
+                    "name_cn": item.name_cn,
+                    "type": item.type,
+                    "score": item.score,
+                    "rank": item.rank,
+                    "tags": item.tags,
+                    "image_url": None,
+                    "image_confidence": None,
+                    "image_reason": None,
+                },
+                content_excerpt=item.summary[:2000] if item.summary else None,
+                is_truncated=bool(item.summary and len(item.summary) > 2000),
+                untrusted_content=True,
+                source=item.source,
+            )
+            for item in result.items
+        ]
+        candidates = [
+            {
+                "entity_kind": "subject",
+                "source_name": item.source.source,
+                "source_id": item.source.source_id if item.source.source_id is not None else item.id,
+                "canonical_name": item.name,
+                "display_name": item.name_cn or item.name,
+                "work_title": None,
+            }
+            for item in result.items
+        ]
+        return EvidencePacket(
+            request_id=request.request_id,
+            status="needs_clarification",
+            evidence=evidence,
+            warnings=warnings,
+            clarification_token=self._clarification_token(request.request_id),
+            clarification_candidates=candidates,
+        )
 
     def _build_subject_packet(
         self,
@@ -507,6 +616,20 @@ class QueryEngine:
         work_name: str | None,
         warnings: list[str],
     ) -> EvidencePacket:
+        if work_name is None:
+            preference = self.preference_service.resolve_preference(character_name, "character", [])
+            if preference is not None:
+                if "manual_preference_hit" not in warnings:
+                    warnings.append("manual_preference_hit")
+                self.tracer.record(
+                    request.request_id,
+                    "name_preference_hit",
+                    {"alias": character_name, "entity_kind": "character", "source_id": preference.source_id},
+                )
+                packet = await self._character_packet_from_preference(request, preference, warnings)
+                self.tracer.record(request.request_id, "response_sent", packet)
+                return packet
+
         moegirl_result = await self.moegirl_service.search_characters(character_name, work_name=work_name, limit=5)
         self.tracer.record(
             request.request_id,
@@ -526,20 +649,25 @@ class QueryEngine:
             self.tracer.record(request.request_id, "response_sent", packet)
             return packet
 
+        ambiguous = len(result.items) > 1 and not work_name
+        if ambiguous and "ambiguous_name" not in warnings:
+            warnings.append("ambiguous_name")
+
         # Enrich images from individual character detail (search API may omit images)
-        for item in result.items:
-            if item.image is None:
-                try:
-                    detail = await self.character_service.get_character(item.id, refresh_missing_image=True)
-                    if detail.image:
-                        item.image = detail.image
-                        self.tracer.record(
-                            request.request_id,
-                            "image_enriched",
-                            {"character_id": item.id, "image_url": detail.image.url},
-                        )
-                except Exception:
-                    pass
+        if not ambiguous:
+            for item in result.items:
+                if item.image is None:
+                    try:
+                        detail = await self.character_service.get_character(item.id, refresh_missing_image=True)
+                        if detail.image:
+                            item.image = detail.image
+                            self.tracer.record(
+                                request.request_id,
+                                "image_enriched",
+                                {"character_id": item.id, "image_url": detail.image.url},
+                            )
+                    except Exception:
+                        pass
 
         if any(item.image is None for item in result.items):
             warnings.append("image_unavailable")
@@ -548,6 +676,27 @@ class QueryEngine:
         packet = self._build_character_packet(request, result, work_name, warnings)
         self.tracer.record(request.request_id, "response_sent", packet)
         return packet
+
+    async def _character_packet_from_preference(
+        self,
+        request: QueryRequest,
+        preference,
+        warnings: list[str],
+    ) -> EvidencePacket:
+        if preference.source_name == "bangumi":
+            character = await self.character_service.get_character(int(preference.source_id), refresh_missing_image=True)
+            return self._build_character_packet(
+                request,
+                CharacterSearchResult(items=[character], total=1),
+                preference.work_title,
+                warnings,
+            )
+        result = await self.moegirl_service.search_characters(
+            preference.canonical_name,
+            work_name=preference.work_title,
+            limit=1,
+        )
+        return self._build_character_packet(request, result, preference.work_title, warnings)
 
     def _build_character_packet(
         self,
@@ -578,6 +727,8 @@ class QueryEngine:
             for item in result.items
         ]
         ambiguous = len(result.items) > 1 and not work_name
+        if ambiguous and "ambiguous_name" not in warnings:
+            warnings.append("ambiguous_name")
         if any(item.image is None for item in result.items) and "image_unavailable" not in warnings:
             warnings.append("image_unavailable")
         packet = EvidencePacket(
@@ -585,8 +736,15 @@ class QueryEngine:
             status="needs_clarification" if ambiguous else "ok",
             evidence=evidence,
             warnings=warnings,
+            clarification_token=self._clarification_token(request.request_id) if ambiguous else None,
             clarification_candidates=[
                 {
+                    "entity_kind": "character",
+                    "source_name": item.source.source,
+                    "source_id": item.source.source_id if item.source.source_id is not None else item.id,
+                    "canonical_name": item.name,
+                    "display_name": item.name_cn or item.name,
+                    "work_title": work_name,
                     "id": item.id,
                     "name": item.name,
                     "name_cn": item.name_cn,
@@ -600,6 +758,10 @@ class QueryEngine:
             else [],
         )
         return packet
+
+    @staticmethod
+    def _clarification_token(request_id: str) -> str:
+        return f"clarify:{request_id}"
 
     async def aclose(self) -> None:
         """Release clients when an embedded host unloads the adapter."""

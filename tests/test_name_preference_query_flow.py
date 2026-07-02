@@ -1,0 +1,148 @@
+import asyncio
+
+from acg_rag_engine.planner import PlannerAction, QueryPlan
+from acg_rag_engine.schemas import CharacterSearchResult, CharacterSummary, SearchResult, SourceMeta, SubjectSummary
+from acg_rag_engine.services import QueryEngine
+from acg_rag_engine.services.name_preferences import NamePreferenceService
+from acg_rag_engine.storage import SQLiteStore
+from tests.test_query_engine import EmptyMoeGirlService, FakeSubjectService
+
+
+class NovaPlanner:
+    async def create_plan(self, user_text: str, enabled_tools: list[str]) -> QueryPlan:
+        return QueryPlan(
+            is_acg_query=True,
+            actions=[PlannerAction(tool="lookup_character", arguments={"name": "诺瓦"})],
+        )
+
+
+class AmbiguousNovaCharacterService:
+    async def get_character(self, character_id: int, refresh_missing_image: bool = False) -> CharacterSummary:
+        return CharacterSummary(
+            id=character_id,
+            name="Nova",
+            name_cn="诺瓦",
+            summary="owner-confirmed nova",
+            source=SourceMeta(source_id=character_id),
+        )
+
+    async def search_characters(
+        self, keyword: str, limit: int = 10, skip_images: bool = False
+    ) -> CharacterSearchResult:
+        assert keyword == "诺瓦"
+        return CharacterSearchResult(
+            items=[
+                CharacterSummary(id=1001, name="Nova", name_cn="诺瓦", source=SourceMeta(source_id=1001)),
+                CharacterSummary(id=2002, name="Nova", name_cn="诺瓦", source=SourceMeta(source_id=2002)),
+            ]
+        )
+
+
+def test_query_engine_returns_clarification_token_for_ambiguous_character() -> None:
+    async def run() -> None:
+        engine = QueryEngine(
+            subject_service=FakeSubjectService(),  # type: ignore[arg-type]
+            character_service=AmbiguousNovaCharacterService(),  # type: ignore[arg-type]
+            moegirl_service=EmptyMoeGirlService(),  # type: ignore[arg-type]
+            planner=NovaPlanner(),
+            preference_service=NamePreferenceService(store=SQLiteStore("sqlite:///:memory:")),
+        )
+
+        packet = await engine.execute(QueryRequestShim("nova-ambiguous", "查诺瓦"))
+
+        assert packet.status == "needs_clarification"
+        assert packet.clarification_token
+        assert "ambiguous_name" in packet.warnings
+        assert packet.clarification_candidates[0]["entity_kind"] == "character"
+        assert packet.clarification_candidates[0]["source_name"] == "bangumi"
+        assert packet.clarification_candidates[0]["source_id"] == 1001
+
+    asyncio.run(run())
+
+
+def test_query_engine_uses_owner_confirmed_character_preference() -> None:
+    async def run() -> None:
+        preference_service = NamePreferenceService(store=SQLiteStore("sqlite:///:memory:"))
+        pending = preference_service.create_pending_preference(
+            "诺瓦",
+            {
+                "entity_kind": "character",
+                "source_name": "bangumi",
+                "source_id": 1001,
+                "canonical_name": "Nova",
+                "display_name": "诺瓦",
+                "work_title": "星之卡比",
+            },
+            requested_by="group-user",
+        )
+        preference_service.approve_pending_preference(pending.pending_id, approved_by_owner="owner")
+        engine = QueryEngine(
+            subject_service=FakeSubjectService(),  # type: ignore[arg-type]
+            character_service=AmbiguousNovaCharacterService(),  # type: ignore[arg-type]
+            moegirl_service=EmptyMoeGirlService(),  # type: ignore[arg-type]
+            planner=NovaPlanner(),
+            preference_service=preference_service,
+        )
+
+        packet = await engine.execute(QueryRequestShim("nova-preferred", "查诺瓦"))
+
+        assert packet.status == "ok"
+        assert packet.evidence[0].facts["id"] == 1001
+        assert "manual_preference_hit" in packet.warnings
+        assert packet.clarification_candidates == []
+
+    asyncio.run(run())
+
+
+def test_query_engine_requests_clarification_for_multiple_moegirl_subjects() -> None:
+    class GalSubjectPlanner:
+        async def create_plan(self, user_text: str, enabled_tools: list[str]) -> QueryPlan:
+            return QueryPlan(
+                is_acg_query=True,
+                actions=[
+                    PlannerAction(
+                        tool="lookup_subject_dossier",
+                        arguments={"name": "诺瓦", "context_tags": ["Galgame"]},
+                    )
+                ],
+            )
+
+    class MultiMoegirlSubjectService(EmptyMoeGirlService):
+        async def search_subjects(
+            self, keyword: str, context_tags: list[str] | None = None, limit: int = 5
+        ) -> SearchResult:
+            return SearchResult(
+                items=[
+                    SubjectSummary(id=1, name="Nova A", name_cn="诺瓦A", source=SourceMeta(source="moegirl", source_id=1)),
+                    SubjectSummary(id=2, name="Nova B", name_cn="诺瓦B", source=SourceMeta(source="moegirl", source_id=2)),
+                ],
+                total=2,
+                source=SourceMeta(source="moegirl"),
+            )
+
+    async def run() -> None:
+        engine = QueryEngine(
+            subject_service=FakeSubjectService(),  # type: ignore[arg-type]
+            moegirl_service=MultiMoegirlSubjectService(),  # type: ignore[arg-type]
+            planner=GalSubjectPlanner(),
+            preference_service=NamePreferenceService(store=SQLiteStore("sqlite:///:memory:")),
+        )
+
+        packet = await engine.execute(QueryRequestShim("nova-subject-ambiguous", "gal 诺瓦"))
+
+        assert packet.status == "needs_clarification"
+        assert packet.clarification_token
+        assert packet.clarification_candidates[0]["entity_kind"] == "subject"
+        assert packet.clarification_candidates[0]["source_name"] == "moegirl"
+
+    asyncio.run(run())
+
+
+class QueryRequestShim:
+    def __init__(self, request_id: str, raw_query: str) -> None:
+        from acg_rag_engine.schemas import QueryRequest
+
+        self._request = QueryRequest(request_id=request_id, raw_query=raw_query)
+
+    def __getattr__(self, name: str):
+        return getattr(self._request, name)
