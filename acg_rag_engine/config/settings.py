@@ -58,7 +58,7 @@ class Settings:
         self.acg_engine_api_key = os.getenv("ACG_ENGINE_API_KEY") or None
         self.acg_token_signing_secret = os.getenv("ACG_TOKEN_SIGNING_SECRET") or None
         self.debug_trace_enabled = os.getenv("DEBUG_TRACE_ENABLED", "false").lower() in {"1", "true", "yes", "on"}
-        self.debug_trace_path = os.getenv("DEBUG_TRACE_PATH", r"D:\Codex\outputs\acg-rag-engine\debug_traces.jsonl")
+        self.debug_trace_path = os.getenv("DEBUG_TRACE_PATH", "./data/debug_traces.jsonl")
         # Image cache locations are intentionally constrained to this project.
         self.image_cache_dir = os.getenv("IMAGE_CACHE_DIR", "./data/images")
         self.image_cache_ttl_hours = max(1, int(os.getenv("IMAGE_CACHE_TTL_HOURS", "24")))
